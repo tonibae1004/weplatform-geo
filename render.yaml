@@ -19,9 +19,9 @@ services:
         sync: false
       - key: PUBLIC_BASE_URL
         sync: false
-      - key: DATA_DIR
-        value: /var/data
-    # 유료 플랜에서는 아래 disk를 활성화하면 재배포 후에도 데이터가 유지됩니다 (free 플랜은 디스크 미지원).
+    # 유료 플랜에서는 아래 disk와 DATA_DIR을 활성화하면 재배포 후에도 데이터가 유지됩니다 (free 플랜은 디스크 미지원).
+    #   - key: DATA_DIR
+    #     value: /var/data
     # disk:
     #   name: data
     #   mountPath: /var/data

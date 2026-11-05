@@ -2,7 +2,19 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { DATA_DIR, UPLOAD_DIR } = require('./config');
+const config = require('./config');
+
+// DATA_DIR을 만들 수 없으면(예: 디스크 없는 호스팅) 프로젝트 내 data/ 또는 임시 폴더로 대체한다.
+function resolveDataDir() {
+  const candidates = [config.DATA_DIR, path.join(__dirname, '..', 'data'), path.join(require('os').tmpdir(), 'weplatform-geo')];
+  for (const dir of candidates) {
+    try { fs.mkdirSync(dir, { recursive: true }); fs.accessSync(dir, fs.constants.W_OK); return dir; } catch (e) { console.warn(`data dir unavailable: ${dir} (${e.code})`); }
+  }
+  throw new Error('writable data directory not found');
+}
+const DATA_DIR = resolveDataDir();
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+config.DATA_DIR = DATA_DIR; config.UPLOAD_DIR = UPLOAD_DIR;
 
 const FILE = path.join(DATA_DIR, 'db.json');
 const COLLECTIONS = [
