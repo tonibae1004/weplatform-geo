@@ -1,0 +1,365 @@
+/* Weplatform GEO - 프론트엔드 SPA (의존성 없음) */
+(() => {
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const fmtDate = (d) => d ? new Date(d).toLocaleString('ko-KR', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-';
+  const state = { sites: [], advertisers: [], siteId: localStorage.getItem('siteId') || '', aiAvailable: false };
+
+  // ---------- 공통 ----------
+  async function api(path, opts = {}) {
+    const o = { headers: {}, ...opts };
+    if (o.body && !(o.body instanceof FormData)) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(o.body); }
+    const r = await fetch('/api' + path, o);
+    if (r.status === 401) { location.href = '/login'; throw new Error('unauthorized'); }
+    const j = await r.json().catch(() => ({ ok: false, error: '응답 오류' }));
+    if (!j.ok) throw new Error(j.error || '요청 실패');
+    return j;
+  }
+  let toastT;
+  function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 3500); }
+  function modal(html) { const m = $('#modal'); $('#modal-card').innerHTML = html; m.hidden = false; return m; }
+  function closeModal() { $('#modal').hidden = true; }
+  $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+  async function waitJob(jobId, onProgress) {
+    for (;;) {
+      const { job } = await api('/jobs/' + jobId);
+      if (onProgress) onProgress(job.progress);
+      if (job.status === 'done') return job.result;
+      if (job.status === 'error') throw new Error(job.error);
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  }
+  function progressBox(el, text) { el.innerHTML = `<div class="progress"><div class="spinner"></div><span>${esc(text)}</span></div>`; return (t) => { const s = el.querySelector('span'); if (s) s.textContent = t; }; }
+  function scorePill(s) { return `<span class="score-pill ${s >= 75 ? 'good' : s >= 50 ? 'mid' : 'low'}">${s}</span>`; }
+  function ring(score, label) {
+    const r = 34, c = 2 * Math.PI * r, off = c * (1 - (score || 0) / 100);
+    const color = score >= 75 ? '#16a34a' : score >= 50 ? '#d97706' : '#dc2626';
+    return `<div class="ring"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="${r}" stroke="#e5e7eb" stroke-width="8" fill="none"/><circle cx="40" cy="40" r="${r}" stroke="${color}" stroke-width="8" fill="none" stroke-dasharray="${c}" stroke-dashoffset="${off}" stroke-linecap="round" transform="rotate(-90 40 40)"/><text x="40" y="45" text-anchor="middle" font-size="20" font-weight="700" fill="#111827">${score ?? '-'}</text></svg><div class="ring-label">${esc(label)}</div></div>`;
+  }
+  function sparkline(values, w = 140, h = 34) {
+    if (!values || values.length < 2) return '';
+    const max = Math.max(100, ...values), min = 0;
+    const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - ((v - min) / (max - min)) * (h - 4) - 2}`).join(' ');
+    return `<svg class="spark" viewBox="0 0 ${w} ${h}"><polyline fill="none" stroke="#4f46e5" stroke-width="2" points="${pts}"/></svg>`;
+  }
+  function lineChart(series, w = 640, h = 180) {
+    if (!series.length) return '<div class="empty">진단 데이터가 쌓이면 추이가 표시됩니다.</div>';
+    const n = series.length; const px = i => 30 + (n === 1 ? (w - 40) / 2 : (i / (n - 1)) * (w - 50)); const py = v => 10 + (1 - v / 100) * (h - 40);
+    const line = (key, color) => `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${series.map((s, i) => px(i) + ',' + py(s[key])).join(' ')}"/>` + series.map((s, i) => `<circle cx="${px(i)}" cy="${py(s[key])}" r="3" fill="${color}"><title>${esc(s.site)} ${key} ${s[key]}</title></circle>`).join('');
+    return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto">${[0, 25, 50, 75, 100].map(v => `<line x1="30" x2="${w - 10}" y1="${py(v)}" y2="${py(v)}" stroke="#eef0f4"/><text x="4" y="${py(v) + 4}" font-size="10" fill="#9ca3af">${v}</text>`).join('')}${line('overall', '#4f46e5')}${line('geo', '#7c3aed')}${line('seo', '#16a34a')}${series.map((s, i) => `<text x="${px(i)}" y="${h - 8}" font-size="10" fill="#6b7280" text-anchor="middle">${esc(s.date.slice(5, 10))}</text>`).join('')}</svg><div class="small mut" style="margin-top:6px">● 종합(보라) · GEO(자주) · SEO(초록)</div>`;
+  }
+  // 간이 마크다운 렌더러
+  function md(src) {
+    const lines = String(src || '').split(/\r?\n/); const out = []; let list = null; let table = null;
+    const inline = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`(.+?)`/g, '<code>$1</code>');
+    const flush = () => { if (list) { out.push(`</${list}>`); list = null; } if (table) { out.push('</tbody></table>'); table = null; } };
+    for (const raw of lines) {
+      const l = raw.trimEnd();
+      if (/^\|.*\|$/.test(l)) { const cells = l.slice(1, -1).split('|').map(c => c.trim()); if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue; if (!table) { if (list) { out.push(`</${list}>`); list = null; } table = true; out.push(`<table><thead><tr>${cells.map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>`); } else out.push(`<tr>${cells.map(c => `<td>${inline(c)}</td>`).join('')}</tr>`); continue; }
+      if (table) { out.push('</tbody></table>'); table = null; }
+      let m;
+      if ((m = l.match(/^(#{1,4})\s+(.*)/))) { flush(); out.push(`<h${m[1].length + 1}>${inline(m[2])}</h${m[1].length + 1}>`); }
+      else if ((m = l.match(/^\s*[-*]\s+(.*)/))) { if (list !== 'ul') { flush(); list = 'ul'; out.push('<ul>'); } out.push(`<li>${inline(m[1])}</li>`); }
+      else if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== 'ol') { flush(); list = 'ol'; out.push('<ol>'); } out.push(`<li>${inline(m[1])}</li>`); }
+      else if (!l.trim()) flush();
+      else { if (list && /^\s{2,}/.test(raw)) out.push(`<div class="sub">${inline(l.trim())}</div>`); else { flush(); out.push(`<p>${inline(l)}</p>`); } }
+    }
+    flush(); return out.join('\n');
+  }
+  function copyText(t) { navigator.clipboard.writeText(t).then(() => toast('복사했습니다.')).catch(() => toast('복사 실패', true)); }
+
+  async function loadSites() {
+    const [s, a] = await Promise.all([api('/sites'), api('/advertisers')]);
+    state.sites = s.items; state.advertisers = a.items;
+    if (!state.sites.find(x => x.id === state.siteId)) state.siteId = state.sites[0] ? state.sites[0].id : '';
+    localStorage.setItem('siteId', state.siteId);
+  }
+  function site() { return state.sites.find(s => s.id === state.siteId) || null; }
+  function sitePicker(onChange) {
+    const wrap = $('#site-picker-wrap');
+    if (!onChange) { wrap.innerHTML = ''; return; }
+    wrap.innerHTML = `<select id="site-picker" style="min-width:220px">${state.sites.length ? state.sites.map(s => `<option value="${s.id}" ${s.id === state.siteId ? 'selected' : ''}>${esc(s.name)} · ${esc(s.advertiserName || '')}</option>`).join('') : '<option value="">등록된 사이트 없음</option>'}</select>`;
+    $('#site-picker').onchange = (e) => { state.siteId = e.target.value; localStorage.setItem('siteId', state.siteId); onChange(); };
+  }
+  function needSite(view) {
+    if (site()) return false;
+    view.innerHTML = `<div class="card empty">등록된 사이트가 없습니다. <a href="#/settings">프로젝트 설정</a>에서 브랜드·키워드·URL을 등록하거나 <a href="#/dashboard">대시보드</a>에서 URL을 입력해 바로 진단하세요.</div>`;
+    return true;
+  }
+
+  // ---------- 1. 대시보드 ----------
+  async function viewDashboard(view) {
+    sitePicker(null);
+    const d = await api('/dashboard'); const st = d.stats; state.aiAvailable = d.aiAvailable;
+    view.innerHTML = `
+      <div class="hero"><h2>웹사이트 URL을 입력하면 SEO · GEO(AI 검색) · 네이버 · AEO를 한 번에 진단합니다</h2><p>robots.txt / llms.txt / 사이트맵 / 구조화 데이터 / 콘텐츠 기계가독성 / AI 봇 접근성까지 자동 점검하고 개선 과제를 제시합니다.</p>
+        <form id="quick" class="row"><input type="text" name="url" placeholder="https://example.com" required><input type="text" name="brand" placeholder="브랜드명 (선택)" style="max-width:180px"><input type="text" name="keywords" placeholder="핵심 키워드, 쉼표 구분 (선택)" style="max-width:260px"><button class="btn primary" type="submit">진단 시작</button></form><div id="quick-progress"></div></div>
+      <div class="grid g4">
+        <div class="kpi"><b>${st.avgOverall || '-'}</b><span>평균 종합 점수</span><div class="sub">사이트 ${st.sites}개 · 진단 ${st.audits}회</div></div>
+        <div class="kpi"><b>${st.avgGeo || '-'}</b><span>평균 GEO 점수</span><div class="sub">AI 검색 인용 준비도</div></div>
+        <div class="kpi"><b>${st.avgVisibility == null ? '-' : st.avgVisibility + '%'}</b><span>AI 답변 브랜드 노출률</span><div class="sub">${d.aiAvailable ? '프롬프트 테스트 기준' : 'AI 키 연동 필요'}</div></div>
+        <div class="kpi"><b>${st.prompts}</b><span>등록 프롬프트</span><div class="sub">추적 URL ${st.tracks} · 리포트 ${st.reports}</div></div>
+      </div>
+      <div class="grid g2" style="margin-top:16px">
+        <div class="card"><h3>점수 추이 (최근 진단)</h3>${lineChart(d.trend)}</div>
+        <div class="card"><h3>자주 발견되는 개선 과제</h3>${d.topIssues.length ? `<table><tbody>${d.topIssues.map(i => `<tr><td><span class="st info">${esc(i.engine)}</span></td><td>${esc(i.label)}</td><td class="right nowrap">${i.count}개 사이트</td></tr>`).join('')}</tbody></table>` : '<div class="empty">진단 후 표시됩니다.</div>'}</div>
+      </div>
+      <div class="card"><h3>최근 진단 사이트 <span class="sp"><a class="btn small" href="#/settings">사이트 관리</a></span></h3>
+        ${d.sites.length ? `<table><thead><tr><th>사이트</th><th>광고주</th><th>종합</th><th>SEO</th><th>GEO</th><th>네이버</th><th>AEO</th><th>최근 진단</th><th></th></tr></thead><tbody>${d.sites.map(s => `<tr><td><b>${esc(s.name)}</b><div class="small mut">${esc(s.url)}</div></td><td>${esc(s.advertiserName)}</td>${s.lastAudit ? `<td>${scorePill(s.lastAudit.summary.overall)}</td><td>${s.lastAudit.summary.scores.seo}</td><td>${s.lastAudit.summary.scores.geo}</td><td>${s.lastAudit.summary.scores.naver}</td><td>${s.lastAudit.summary.scores.aeo}</td><td class="nowrap small">${fmtDate(s.lastAudit.createdAt)}</td>` : '<td colspan="6" class="mut">진단 전</td>'}<td class="nowrap"><button class="btn small" data-audit="${s.id}">재진단</button> <a class="btn small" href="#/analysis" data-open="${s.id}">분석</a></td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 진단한 사이트가 없습니다. 위에 URL을 입력해 시작하세요.</div>'}
+      </div>`;
+    $('#quick').onsubmit = async (e) => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      const box = $('#quick-progress'); const upd = progressBox(box, '진단을 준비 중...');
+      try {
+        const r = await api('/quick-audit', { method: 'POST', body: { url: fd.get('url'), brand: fd.get('brand'), keywords: fd.get('keywords') } });
+        state.siteId = r.siteId; localStorage.setItem('siteId', r.siteId);
+        await waitJob(r.jobId, upd);
+        toast('진단이 완료되었습니다.'); location.hash = '#/analysis';
+      } catch (err) { box.innerHTML = ''; toast(err.message, true); }
+    };
+    $$('[data-audit]', view).forEach(b => b.onclick = async () => {
+      b.disabled = true; b.textContent = '진단 중...';
+      try { const r = await api(`/sites/${b.dataset.audit}/audit`, { method: 'POST' }); await waitJob(r.jobId); toast('재진단 완료'); viewDashboard(view); } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = '재진단'; }
+    });
+    $$('[data-open]', view).forEach(a => a.onclick = () => { state.siteId = a.dataset.open; localStorage.setItem('siteId', a.dataset.open); });
+  }
+
+  // ---------- 2. 프롬프트 ----------
+  async function viewPrompts(view) {
+    sitePicker(() => viewPrompts(view));
+    if (needSite(view)) return;
+    const s = site();
+    const { items } = await api('/prompts?siteId=' + s.id);
+    const cats = ['추천', '정보', '비교', '브랜드', '구매', '기타'];
+    view.innerHTML = `
+      <div class="card"><h3>프롬프트 관리 <span class="mut small" style="font-weight:400">AI 검색(ChatGPT·Perplexity·네이버 AI브리핑)에서 ${esc(s.brand || s.name)}이(가) 추천·인용되어야 하는 질문 목록입니다. 분석 &gt; 브랜드 가시성과 성과추적에서 사용됩니다.</span></h3>
+        <form id="pf" class="row"><input type="text" name="text" placeholder="예) 중소기업 홈페이지 제작 업체 추천해줘" required><select name="category" style="max-width:130px">${cats.map(c => `<option>${c}</option>`).join('')}</select><button class="btn primary" type="submit">추가</button><button class="btn" type="button" id="gen">${state.aiAvailable ? 'AI로 프롬프트 생성' : '템플릿으로 생성'}</button></form><div id="gen-box"></div></div>
+      <div class="card"><h3>등록된 프롬프트 (${items.length}) <span class="sp"><button class="btn small" id="vis">브랜드 가시성 테스트 →</button></span></h3>
+        ${items.length ? `<table><thead><tr><th style="width:40px">사용</th><th>프롬프트</th><th>카테고리</th><th>등록일</th><th></th></tr></thead><tbody>${items.map(p => `<tr><td><input type="checkbox" data-toggle="${p.id}" ${p.active !== false ? 'checked' : ''}></td><td>${esc(p.text)}</td><td><span class="chip">${esc(p.category || '-')}</span></td><td class="small mut nowrap">${fmtDate(p.createdAt)}</td><td class="nowrap"><button class="btn small" data-edit="${p.id}">수정</button> <button class="btn small danger" data-del="${p.id}">삭제</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">프롬프트가 없습니다. 직접 추가하거나 생성 버튼을 누르세요.</div>'}</div>`;
+    $('#pf').onsubmit = async (e) => { e.preventDefault(); const fd = new FormData(e.target); try { await api('/prompts', { method: 'POST', body: { siteId: s.id, text: fd.get('text'), category: fd.get('category') } }); viewPrompts(view); } catch (err) { toast(err.message, true); } };
+    $('#vis').onclick = () => { location.hash = '#/analysis'; };
+    $('#gen').onclick = async () => {
+      const box = $('#gen-box'); progressBox(box, '프롬프트 생성 중...');
+      try {
+        const r = await api('/prompts/generate', { method: 'POST', body: { siteId: s.id } });
+        box.innerHTML = `<div class="card" style="margin-top:12px;background:#fafbff"><h3>생성된 프롬프트 (${r.engine === 'claude' ? 'AI' : '템플릿'}) <span class="sp"><button class="btn primary small" id="add-all">선택 항목 추가</button></span></h3><table><tbody>${r.items.map((it, i) => `<tr><td style="width:30px"><input type="checkbox" checked data-i="${i}"></td><td>${esc(it.text)}</td><td><span class="chip">${esc(it.category || '')}</span></td></tr>`).join('')}</tbody></table></div>`;
+        $('#add-all').onclick = async () => { const sel = $$('input[data-i]:checked', box).map(c => r.items[+c.dataset.i]); await api('/prompts/bulk', { method: 'POST', body: { siteId: s.id, items: sel } }); toast(`${sel.length}개 추가`); viewPrompts(view); };
+      } catch (err) { box.innerHTML = ''; toast(err.message, true); }
+    };
+    $$('[data-toggle]', view).forEach(c => c.onchange = () => api('/prompts/' + c.dataset.toggle, { method: 'PUT', body: { active: c.checked } }).catch(e => toast(e.message, true)));
+    $$('[data-del]', view).forEach(b => b.onclick = async () => { if (!confirm('삭제할까요?')) return; await api('/prompts/' + b.dataset.del, { method: 'DELETE' }); viewPrompts(view); });
+    $$('[data-edit]', view).forEach(b => b.onclick = () => {
+      const p = items.find(x => x.id === b.dataset.edit);
+      modal(`<h3>프롬프트 수정</h3><form id="ef"><label>내용<textarea name="text">${esc(p.text)}</textarea></label><label>카테고리<select name="category">${cats.map(c => `<option ${c === p.category ? 'selected' : ''}>${c}</option>`).join('')}</select></label><div class="row"><button class="btn primary" type="submit">저장</button><button class="btn" type="button" id="mc">취소</button></div></form>`);
+      $('#mc').onclick = closeModal;
+      $('#ef').onsubmit = async (e) => { e.preventDefault(); const fd = new FormData(e.target); await api('/prompts/' + p.id, { method: 'PUT', body: { text: fd.get('text'), category: fd.get('category') } }); closeModal(); viewPrompts(view); };
+    });
+  }
+
+  // ---------- 3. 실행 (이미지 → HTML) ----------
+  async function viewRun(view) {
+    sitePicker(() => viewRun(view));
+    const s = site();
+    const { items } = await api('/extractions' + (s ? '?siteId=' + s.id : ''));
+    view.innerHTML = `
+      <div class="card"><h3>상품 정보 이미지 → AI가 읽는 HTML</h3>
+        <p class="mut">상품 정보가 이미지로만 제공되면 AI는 상품의 특징을 알 수 없어 검색 답변에 추천하거나 인용하기 어렵습니다. 상품 정보 이미지를 올리면 텍스트를 추출해 시맨틱 HTML(특징 목록·스펙 표·FAQ)과 Product JSON-LD 코드로 만들어 드립니다. ${state.aiAvailable ? '<span class="st pass">Claude Vision 사용</span>' : '<span class="st warn">오프라인 OCR(tesseract) 사용 — 연동 관리에서 AI 키를 등록하면 정확도가 크게 올라갑니다</span>'}</p>
+        <form id="xf"><div class="row"><input type="text" name="productName" placeholder="상품명 힌트 (선택)"><input type="text" name="brand" placeholder="브랜드 (선택)" value="${esc(s ? s.brand : '')}"></div>
+        <div class="drop" id="drop" style="margin-top:10px">이미지를 끌어다 놓거나 클릭해서 선택 (PNG/JPG/WEBP, 최대 15MB)<input type="file" name="image" accept="image/*" hidden id="file"></div><div id="preview" style="margin-top:10px"></div>
+        <div class="row" style="margin-top:10px"><button class="btn primary fixed" type="submit" id="xbtn" disabled>텍스트 추출 및 HTML 생성</button></div></form><div id="xprog"></div></div>
+      <div id="xresult"></div>
+      <div class="card"><h3>변환 이력 (${items.length})</h3>${items.length ? `<table><thead><tr><th>상품명</th><th>파일</th><th>엔진</th><th>일시</th><th></th></tr></thead><tbody>${items.map(x => `<tr><td>${esc(x.productName || '-')}</td><td class="small">${esc(x.fileName)}</td><td><span class="chip">${x.engine}</span></td><td class="small mut nowrap">${fmtDate(x.createdAt)}</td><td class="nowrap"><button class="btn small" data-show="${x.id}">보기</button> <button class="btn small danger" data-xdel="${x.id}">삭제</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 변환한 이미지가 없습니다.</div>'}</div>`;
+    const drop = $('#drop'), file = $('#file'); let picked = null;
+    const setFile = (f) => { if (!f) return; picked = f; $('#xbtn').disabled = false; const url = URL.createObjectURL(f); $('#preview').innerHTML = `<img src="${url}" style="max-height:220px;border-radius:10px;border:1px solid var(--line)"> <span class="small mut">${esc(f.name)} (${Math.round(f.size / 1024)}KB)</span>`; };
+    drop.onclick = () => file.click(); file.onchange = () => setFile(file.files[0]);
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
+    drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); setFile(e.dataTransfer.files[0]); };
+    document.onpaste = e => { const f = [...(e.clipboardData.files || [])][0]; if (f && location.hash.startsWith('#/run')) setFile(f); };
+    const showResult = (r) => {
+      const d = r.data;
+      $('#xresult').innerHTML = `<div class="card"><h3>추출 결과 <span class="chip">${r.engine}</span><span class="sp"><button class="btn small" id="copy-html">HTML 복사</button><button class="btn small" id="dl-html">HTML 다운로드</button></span></h3>
+        <div class="grid g2"><div><b>${esc(d.productName || '상품명 미확인')}</b> ${d.brand ? `<span class="chip">${esc(d.brand)}</span>` : ''}<p>${esc(d.summary || '')}</p>
+          ${d.features && d.features.length ? `<b class="small">주요 특징</b><ul>${d.features.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+          ${d.specs && d.specs.length ? `<b class="small">스펙</b><table>${d.specs.map(sp => `<tr><th>${esc(sp.label)}</th><td>${esc(sp.value)}</td></tr>`).join('')}</table>` : ''}
+          ${d.price ? `<p><b>가격:</b> ${esc(d.price)}</p>` : ''}${d.faq && d.faq.length ? `<b class="small">FAQ</b><dl>${d.faq.map(f => `<dt><b>${esc(f.q)}</b></dt><dd>${esc(f.a)}</dd>`).join('')}</dl>` : ''}
+          <details><summary>원문 텍스트</summary><pre style="background:#f9fafb;color:#111">${esc(d.rawText || '')}</pre></details></div>
+          <div><b class="small">삽입용 HTML 코드 (상품 상세 영역에 붙여넣기)</b><pre id="html-code"><code>${esc(r.html)}</code></pre></div></div></div>`;
+      $('#copy-html').onclick = () => copyText(r.html);
+      $('#dl-html').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.html], { type: 'text/html' })); a.download = (d.productName || 'product') + '.html'; a.click(); };
+      window.scrollTo({ top: $('#xresult').offsetTop - 80, behavior: 'smooth' });
+    };
+    $('#xf').onsubmit = async (e) => {
+      e.preventDefault(); if (!picked) return;
+      const fd = new FormData(); fd.append('image', picked); fd.append('productName', e.target.productName.value); fd.append('brand', e.target.brand.value); if (s) fd.append('siteId', s.id);
+      const upd = progressBox($('#xprog'), '업로드 중...'); $('#xbtn').disabled = true;
+      try { const r = await api('/extract', { method: 'POST', body: fd }); const res = await waitJob(r.jobId, upd); $('#xprog').innerHTML = ''; showResult(res); toast('변환 완료'); }
+      catch (err) { $('#xprog').innerHTML = ''; toast(err.message, true); } finally { $('#xbtn').disabled = false; }
+    };
+    $$('[data-show]', view).forEach(b => b.onclick = () => showResult(items.find(x => x.id === b.dataset.show)));
+    $$('[data-xdel]', view).forEach(b => b.onclick = async () => { if (!confirm('삭제할까요?')) return; await api('/extractions/' + b.dataset.xdel, { method: 'DELETE' }); viewRun(view); });
+  }
+
+  // ---------- 4. 분석 ----------
+  let analysisTab = 'visibility';
+  async function viewAnalysis(view) {
+    sitePicker(() => viewAnalysis(view));
+    if (needSite(view)) return;
+    const s = site();
+    const d = await api(`/sites/${s.id}/analysis`); state.aiAvailable = d.aiAvailable;
+    const a = d.audit; const r = a ? a.result : null;
+    const tabs = [['visibility', '브랜드 가시성'], ['offsite', 'Off-site 페이지'], ['onsite', 'On-site 페이지'], ['gaps', '콘텐츠 사각지대'], ['strategy', '개선 전략 보고서'], ['checks', '상세 진단 항목']];
+    view.innerHTML = `
+      <div class="card"><div class="row"><div><b style="font-size:16px">${esc(s.name)}</b> <span class="mut">${esc(s.url)}</span><div class="small mut">${a ? '최근 진단 ' + fmtDate(a.createdAt) + ' · 페이지 ' + r.summary.pagesCrawled + '개' : '아직 진단하지 않았습니다.'}</div></div>
+        <button class="btn primary fixed" id="audit">${a ? '재진단' : '사이트 진단 실행'}</button><button class="btn fixed" id="share" ${a ? '' : 'disabled'}>광고주 공유 링크 생성</button></div><div id="aprog"></div>
+        ${a ? `<div class="row" style="margin-top:16px;align-items:stretch"><div class="kpi" style="flex:0 0 160px;text-align:center"><b style="font-size:40px">${r.summary.overall}</b><span>종합 점수 · 등급 ${r.summary.grade}</span></div><div class="card" style="margin:0;flex:1"><div class="rings">${ring(r.summary.scores.seo, 'SEO')}${ring(r.summary.scores.geo, 'GEO (AI 검색)')}${ring(r.summary.scores.naver, '네이버')}${ring(r.summary.scores.aeo, 'AEO')}</div></div></div>` : ''}</div>
+      <div id="reports"></div>
+      <div class="card"><div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${analysisTab === k ? 'active' : ''}">${l}</button>`).join('')}</div><div id="tab-body"></div></div>`;
+    $('#audit').onclick = async () => { const upd = progressBox($('#aprog'), '크롤링 시작...'); try { const j = await api(`/sites/${s.id}/audit`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('진단 완료'); viewAnalysis(view); } catch (e) { $('#aprog').innerHTML = ''; toast(e.message, true); } };
+    $('#share').onclick = async () => { try { const j = await api(`/sites/${s.id}/report`, { method: 'POST' }); modal(`<h3>공유 링크가 생성되었습니다</h3><p class="mut small">진단 결과·전략 보고서·가시성 분석의 현재 스냅샷이 담깁니다. 링크를 아는 누구나 로그인 없이 열람할 수 있습니다.</p><div class="row"><input type="text" value="${esc(j.item.url)}" readonly id="share-url"><button class="btn primary fixed" id="cp">복사</button><a class="btn fixed" target="_blank" href="${esc(j.item.url)}">열기</a></div>`); $('#cp').onclick = () => copyText(j.item.url); renderReports(); } catch (e) { toast(e.message, true); } };
+    async function renderReports() {
+      const { items } = await api('/reports?siteId=' + s.id);
+      $('#reports').innerHTML = items.length ? `<div class="card"><h3>공유 링크 (${items.length})</h3><table><tbody>${items.map(x => `<tr><td><a href="${esc(x.url)}" target="_blank">${esc(x.url)}</a><div class="small mut">${esc(x.title)}</div></td><td class="small mut nowrap">${fmtDate(x.createdAt)} · 조회 ${x.views}</td><td class="nowrap right"><button class="btn small" data-cp="${esc(x.url)}">복사</button> <button class="btn small danger" data-rdel="${x.id}">삭제</button></td></tr>`).join('')}</tbody></table></div>` : '';
+      $$('[data-cp]').forEach(b => b.onclick = () => copyText(b.dataset.cp));
+      $$('[data-rdel]').forEach(b => b.onclick = async () => { if (!confirm('공유 링크를 삭제하면 더 이상 열리지 않습니다.')) return; await api('/reports/' + b.dataset.rdel, { method: 'DELETE' }); renderReports(); });
+    }
+    renderReports();
+    $$('[data-tab]', view).forEach(b => b.onclick = () => { analysisTab = b.dataset.tab; $$('[data-tab]', view).forEach(x => x.classList.toggle('active', x === b)); renderTab(); });
+    const body = $('#tab-body');
+    const runBtn = (path, label, key) => `<button class="btn primary" data-run="${path}" data-key="${key}">${label}</button>`;
+    async function runJob(path, label) { const upd = progressBox($('#aprog'), label); try { const j = await api(`/sites/${s.id}/analysis/${path}`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('완료'); viewAnalysis(view); } catch (e) { $('#aprog').innerHTML = ''; toast(e.message, true); } }
+    function renderTab() {
+      if (!a && analysisTab !== 'visibility' && analysisTab !== 'offsite') { body.innerHTML = '<div class="empty">먼저 사이트 진단을 실행하세요.</div>'; return; }
+      if (analysisTab === 'visibility') {
+        const v = d.visibility && d.visibility.result;
+        body.innerHTML = `<div class="row" style="margin-bottom:12px"><div class="mut">등록된 프롬프트로 AI 답변을 생성해 브랜드 언급·순위·인용·감성을 평가합니다. ${state.aiAvailable ? '' : '<span class="st warn">Claude API 키 필요 (연동 관리)</span>'}</div>${runBtn('visibility', v ? '다시 테스트' : '가시성 테스트 실행', 'vis')}</div>
+          ${v ? `<div class="small mut">측정 ${fmtDate(d.visibility.createdAt)}</div><div class="grid g4" style="margin:10px 0"><div class="kpi"><b>${v.visibilityRate}%</b><span>브랜드 노출률</span></div><div class="kpi"><b>${v.citationRate}%</b><span>사이트 인용률</span></div><div class="kpi"><b>${v.avgPosition || '-'}</b><span>평균 언급 순위</span></div><div class="kpi"><b>${v.sentiment.positive}/${v.sentiment.neutral}/${v.sentiment.negative}</b><span>긍정/중립/부정</span></div></div>
+          ${v.topCompetitors.length ? `<p><b>AI 답변에 자주 등장한 브랜드:</b> ${v.topCompetitors.map(c => `<span class="chip">${esc(c.name)} ${c.count}</span>`).join(' ')}</p>` : ''}
+          <table><thead><tr><th>프롬프트</th><th>언급</th><th>순위</th><th>감성</th><th>인용</th><th>평가</th></tr></thead><tbody>${v.results.map((x, i) => `<tr><td>${esc(x.prompt)}<div><a href="#" data-ans="${i}" class="small">답변 보기</a></div></td><td>${x.mentioned ? '<span class="st pass">예</span>' : '<span class="st fail">아니오</span>'}</td><td>${x.position || '-'}</td><td>${esc(x.sentiment)}</td><td>${x.cited ? '예' : '-'}</td><td class="small">${esc(x.summary || x.error || '')}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 측정하지 않았습니다.</div>'}`;
+        $$('[data-ans]', body).forEach(l => l.onclick = (e) => { e.preventDefault(); const x = v.results[+l.dataset.ans]; modal(`<h3>${esc(x.prompt)}</h3><div class="md">${md(x.answer || '')}</div><div class="row" style="margin-top:10px"><button class="btn" id="mc">닫기</button></div>`); $('#mc').onclick = closeModal; });
+      } else if (analysisTab === 'offsite') {
+        const o = d.offsite && d.offsite.result;
+        body.innerHTML = `<div class="row" style="margin-bottom:12px"><div class="mut">공개 웹 검색에서 브랜드의 외부 언급(네이버·유튜브·커뮤니티·언론 등)을 수집합니다. AI는 외부 신뢰 신호가 많은 브랜드를 더 자주 추천합니다.</div>${runBtn('offsite', o ? '다시 수집' : 'Off-site 분석 실행', 'off')}</div>
+          ${o ? `<div class="small mut">측정 ${fmtDate(d.offsite.createdAt)} ${o.note ? '· ' + esc(o.note) : ''}</div><div class="grid g3" style="margin:10px 0"><div class="kpi"><b>${o.total}</b><span>외부 언급 페이지</span></div><div class="kpi"><b>${o.brandMentions}</b><span>브랜드명 직접 언급</span></div><div class="kpi"><b>${o.byPlatform.length}</b><span>노출 채널 수</span></div></div>
+          <div class="row" style="align-items:flex-start"><div><b class="small">채널별 분포</b><table>${o.byPlatform.map(p => `<tr><td>${esc(p.platform)}</td><td style="width:60%"><div class="bar"><i style="width:${Math.round(p.count / Math.max(1, o.total) * 100)}%"></i></div></td><td class="right">${p.count}</td></tr>`).join('') || '<tr><td class="mut">없음</td></tr>'}</table></div><div><b class="small">확보 권장 채널</b><div class="chips" style="margin-top:6px">${o.recommendedChannels.map(c => `<span class="chip">${esc(c)}</span>`).join('') || '<span class="mut">-</span>'}</div></div></div>
+          <table style="margin-top:12px"><thead><tr><th>채널</th><th>페이지</th><th>검색어</th></tr></thead><tbody>${o.mentions.map(m => `<tr><td class="nowrap">${esc(m.platform)}</td><td><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a><div class="small mut">${esc(m.snippet)}</div></td><td class="small nowrap">${esc(m.query)}</td></tr>`).join('') || '<tr><td colspan="3" class="mut">수집된 외부 언급이 없습니다.</td></tr>'}</tbody></table>` : '<div class="empty">아직 수집하지 않았습니다.</div>'}`;
+      } else if (analysisTab === 'onsite') {
+        body.innerHTML = `<p class="mut">크롤링한 페이지별 AI 인용 준비도 점수와 이슈입니다.</p><table><thead><tr><th>페이지</th><th>점수</th><th>단어</th><th>텍스트비율</th><th>이미지(alt누락)</th><th>스키마</th><th>Q&A</th><th>이슈</th></tr></thead><tbody>${r.pages.map(p => `<tr><td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title || '(제목 없음)')}</a><div class="small mut">${esc(p.url)}</div></td><td>${scorePill(p.score)}</td><td>${p.words}</td><td>${Math.round(p.textRatio * 100)}%</td><td>${p.images} (${p.missingAlt})</td><td class="small">${esc(p.schema.join(', ') || '-')}</td><td>${p.questionHeadings}</td><td class="small">${p.issues.map(i => `<span class="st warn" style="margin:1px">${esc(i)}</span>`).join(' ') || '<span class="st pass">양호</span>'}</td></tr>`).join('')}</tbody></table>
+          ${a.crawlMeta && a.crawlMeta.errors.length ? `<details style="margin-top:10px"><summary>접근 실패 URL ${a.crawlMeta.errors.length}개</summary><table>${a.crawlMeta.errors.map(e => `<tr><td class="small">${esc(e.url)}</td><td class="small">${esc(e.error || e.status)}</td></tr>`).join('')}</table></details>` : ''}`;
+      } else if (analysisTab === 'gaps') {
+        const g = r.gaps;
+        body.innerHTML = `<p class="mut">프로젝트 설정의 키워드별로 전용 콘텐츠가 있는지, 질문-답변 구조가 있는지 확인합니다.</p>
+          ${g.keywords.length ? `<table><thead><tr><th>키워드</th><th>상태</th><th>전용 페이지</th><th>본문 언급</th><th>Q&A</th><th>제안</th></tr></thead><tbody>${g.keywords.map(x => `<tr><td><b>${esc(x.keyword)}</b></td><td><span class="st gap ${x.level}">${x.level === 'missing' ? '콘텐츠 없음' : x.level === 'weak' ? '전용 페이지 없음' : x.level === 'partial' ? 'FAQ 부재' : '충분'}</span></td><td>${x.dedicatedPages}</td><td>${x.mentionPages}</td><td>${x.qaPages}</td><td class="small">${esc(x.suggestion)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">프로젝트 설정에서 키워드를 등록하면 키워드별 사각지대를 분석합니다.</div>'}
+          <h3 style="margin-top:18px">누락된 콘텐츠 유형</h3>${g.generic.length ? `<ul>${g.generic.map(x => `<li><b>${esc(x.topic)}</b> — ${esc(x.why)}</li>`).join('')}</ul>` : '<p class="mut">주요 콘텐츠 유형이 모두 있습니다.</p>'}`;
+      } else if (analysisTab === 'strategy') {
+        const st = d.strategy && d.strategy.result;
+        body.innerHTML = `<div class="row" style="margin-bottom:12px"><div class="mut">진단·가시성·외부 언급 결과를 종합해 광고주에게 보낼 개선 전략 보고서를 작성합니다. ${state.aiAvailable ? '<span class="st pass">AI 작성</span>' : '<span class="st info">규칙 기반 작성 (AI 키 등록 시 심층 보고서)</span>'}</div>${runBtn('strategy', st ? '보고서 다시 작성' : '전략 보고서 작성', 'st')}${st ? '<button class="btn fixed" id="copy-md">마크다운 복사</button>' : ''}</div>
+          ${st ? `<div class="small mut">작성 ${fmtDate(d.strategy.createdAt)} · ${st.engine === 'claude' ? 'AI' : '규칙 기반'}${st.aiError ? ' · AI 오류: ' + esc(st.aiError) : ''}</div><div class="md" style="margin-top:10px">${md(st.markdown)}</div>` : `<h4>우선 개선 과제 (진단 기반)</h4><ol>${r.priorities.slice(0, 10).map(p => `<li><span class="st info">${esc(p.engine)}</span> <b>${esc(p.label)}</b> — ${esc(p.detail)}<div class="fx">조치: ${esc(p.fix)}</div></li>`).join('')}</ol>`}`;
+        if (st) $('#copy-md').onclick = () => copyText(st.markdown);
+      } else if (analysisTab === 'checks') {
+        const icon = x => `<span class="st ${x}">${x === 'pass' ? '양호' : x === 'warn' ? '주의' : '개선'}</span>`;
+        body.innerHTML = Object.values(r.engines).map(e => `<h4 style="margin:14px 0 6px">${esc(e.name)} <span class="chip">${e.score}점</span></h4><table class="checks"><tbody>${e.checks.map(c => `<tr><td class="stc">${icon(c.status)}</td><td><div class="lbl">${esc(c.label)}</div><div class="dt">${esc(c.detail)}</div>${c.status !== 'pass' ? `<div class="fx">조치: ${esc(c.fix)}</div>` : ''}${c.pages && c.pages.length ? `<div class="small mut">${c.pages.map(p => esc(p.url) + (p.value ? ' → ' + esc(p.value) : '')).join('<br>')}</div>` : ''}</td></tr>`).join('')}</tbody></table>`).join('') +
+          (a.crawlMeta ? `<details style="margin-top:14px"><summary>robots.txt / llms.txt 원문</summary><pre>${esc(a.crawlMeta.robotsRaw || '(robots.txt 없음)')}\n\n--- llms.txt ---\n${esc(a.crawlMeta.llmsRaw || '(llms.txt 없음)')}</pre></details>` : '');
+      }
+      $$('[data-run]', body).forEach(b => b.onclick = () => runJob(b.dataset.run, '분석 실행 중... (수 분 소요될 수 있습니다)'));
+    }
+    renderTab();
+  }
+
+  // ---------- 5. 성과추적 ----------
+  async function viewTracking(view) {
+    sitePicker(() => viewTracking(view));
+    const s = site();
+    const { items } = await api('/tracks' + (s ? '?siteId=' + s.id : ''));
+    view.innerHTML = `
+      <div class="card"><h3>콘텐츠 인용 추적</h3><p class="mut">URL을 등록하면 해당 페이지의 AI 인용 준비도를 점검하고, ${state.aiAvailable ? '등록된 프롬프트에 대한 AI 답변에서 이 URL/도메인이 인용되는지 추적합니다.' : 'AI 키를 등록하면 프롬프트 답변 내 인용 여부까지 추적합니다.'} 주기적으로 실행해 변화를 확인하세요.</p>
+        <form id="tf" class="row"><input type="text" name="url" placeholder="https://example.com/blog/post" required><input type="text" name="label" placeholder="메모 (선택)" style="max-width:200px"><button class="btn primary" type="submit">추적 URL 추가</button>${items.length ? '<button class="btn" type="button" id="run-all">전체 실행</button>' : ''}</form><div id="tprog"></div></div>
+      <div class="card"><h3>추적 중인 URL (${items.length})</h3>${items.length ? `<table><thead><tr><th>URL</th><th>페이지 점수</th><th>인용 준비도</th><th>AI 인용</th><th>추이</th><th>최근 실행</th><th></th></tr></thead><tbody>${items.map(t => { const l = t.lastRun && t.lastRun.result; return `<tr><td><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(l && l.title ? l.title : t.url)}</a><div class="small mut">${esc(t.url)}${t.label ? ' · ' + esc(t.label) : ''}</div></td><td>${l && l.ok ? scorePill(l.pageScore) : '-'}</td><td>${l && l.ok ? scorePill(l.readiness.score) : l && !l.ok ? '<span class="st fail">접속 실패</span>' : '-'}</td><td>${l && l.ok && l.citations.available ? `${l.citations.citedUrlCount}/${l.citations.results.length} URL · ${l.citations.citedDomainCount} 도메인` : '<span class="mut">-</span>'}</td><td>${sparkline(t.history.filter(h => h.ok).map(h => h.readiness))}</td><td class="small mut nowrap">${t.lastRun ? fmtDate(t.lastRun.createdAt) : '-'} (${t.runCount}회)</td><td class="nowrap"><button class="btn small" data-trun="${t.id}">실행</button> <button class="btn small" data-tshow="${t.id}" ${l ? '' : 'disabled'}>상세</button> <button class="btn small danger" data-tdel="${t.id}">삭제</button></td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">추적 중인 URL이 없습니다.</div>'}</div>`;
+    $('#tf').onsubmit = async (e) => { e.preventDefault(); const fd = new FormData(e.target); try { await api('/tracks', { method: 'POST', body: { siteId: s ? s.id : '', url: fd.get('url'), label: fd.get('label') } }); viewTracking(view); } catch (err) { toast(err.message, true); } };
+    const run = async (id) => { const upd = progressBox($('#tprog'), '추적 실행 중...'); const j = await api(`/tracks/${id}/run`, { method: 'POST' }); await waitJob(j.jobId, upd); };
+    $$('[data-trun]', view).forEach(b => b.onclick = async () => { try { await run(b.dataset.trun); toast('완료'); viewTracking(view); } catch (e) { $('#tprog').innerHTML = ''; toast(e.message, true); } });
+    const ra = $('#run-all'); if (ra) ra.onclick = async () => { try { for (const t of items) await run(t.id); toast('전체 완료'); viewTracking(view); } catch (e) { $('#tprog').innerHTML = ''; toast(e.message, true); } };
+    $$('[data-tdel]', view).forEach(b => b.onclick = async () => { if (!confirm('삭제할까요?')) return; await api('/tracks/' + b.dataset.tdel, { method: 'DELETE' }); viewTracking(view); });
+    $$('[data-tshow]', view).forEach(b => b.onclick = () => {
+      const t = items.find(x => x.id === b.dataset.tshow); const l = t.lastRun.result;
+      modal(`<h3>${esc(l.title || t.url)}</h3><div class="small mut">${fmtDate(t.lastRun.createdAt)} · HTTP ${l.status} · ${l.words}단어 · 스키마 ${esc((l.schema || []).join(', ') || '없음')}</div>
+        ${l.ok ? `<h4>인용 준비도 ${l.readiness.score}점</h4><table>${l.readiness.items.map(i => `<tr><td>${i.ok ? '<span class="st pass">양호</span>' : '<span class="st fail">개선</span>'}</td><td>${esc(i.label)}${i.ok ? '' : `<div class="fx">${esc(i.tip)}</div>`}</td></tr>`).join('')}</table>
+        ${l.citations.available ? `<h4>프롬프트별 AI 인용</h4><table>${l.citations.results.map(c => `<tr><td>${esc(c.prompt)}</td><td class="nowrap">${c.citedUrl ? '<span class="st pass">URL 인용</span>' : c.citedDomain ? '<span class="st info">도메인 언급</span>' : '<span class="st off">미인용</span>'}</td></tr>`).join('')}</table>` : ''}` : `<p class="err">${esc(l.error)}</p>`}
+        <div class="row" style="margin-top:10px"><button class="btn" id="mc">닫기</button></div>`);
+      $('#mc').onclick = closeModal;
+    });
+  }
+
+  // ---------- 6. 프로젝트 설정 ----------
+  async function viewSettings(view) {
+    sitePicker(null);
+    await loadSites();
+    const siteForm = (s = {}) => `<form id="sf"><input type="hidden" name="id" value="${esc(s.id || '')}">
+      <div class="grid g2"><label>광고주<select name="advertiserId">${state.advertisers.map(a => `<option value="${a.id}" ${a.id === s.advertiserId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label><label>프로젝트명<input type="text" name="name" value="${esc(s.name || '')}" placeholder="예) 위플랫폼 홈페이지"></label></div>
+      <div class="grid g2"><label>내 브랜드명 *<input type="text" name="brand" value="${esc(s.brand || '')}" placeholder="AI 답변에서 찾을 브랜드명" required></label><label>대표 URL *<input type="text" name="url" value="${esc(s.url || '')}" placeholder="https://" required></label></div>
+      <div class="grid g2"><label>업종<input type="text" name="industry" value="${esc(s.industry || '')}" placeholder="예) 홈페이지 제작, 화장품"></label><label>경쟁사 (쉼표 구분)<input type="text" name="competitors" value="${esc((s.competitors || []).join(', '))}"></label></div>
+      <label>핵심 키워드 (쉼표 또는 줄바꿈 구분) *<textarea name="keywords" placeholder="예) 홈페이지 제작, 반응형 웹, 쇼핑몰 구축" required>${esc((s.keywords || []).join(', '))}</textarea></label>
+      <label>추가 추적 URL (줄바꿈 구분)<textarea name="urls" placeholder="https://example.com/product/1">${esc((s.urls || []).join('\n'))}</textarea></label>
+      <label>브랜드 설명 (프롬프트 생성·보고서에 활용)<textarea name="description">${esc(s.description || '')}</textarea></label>
+      <div class="row"><button class="btn primary" type="submit">${s.id ? '저장' : '프로젝트 추가'}</button><button class="btn" type="button" id="mc">취소</button></div></form>`;
+    view.innerHTML = `
+      <div class="card"><h3>광고주 <span class="sp"><button class="btn small primary" id="add-adv">광고주 추가</button></span></h3>
+        ${state.advertisers.length ? `<table><thead><tr><th>광고주</th><th>담당/연락처</th><th>메모</th><th>사이트</th><th></th></tr></thead><tbody>${state.advertisers.map(a => `<tr><td><b>${esc(a.name)}</b></td><td>${esc(a.contact || '-')}</td><td class="small">${esc(a.memo || '')}</td><td>${a.siteCount}</td><td class="nowrap right"><button class="btn small" data-aedit="${a.id}">수정</button> <button class="btn small danger" data-adel="${a.id}">삭제</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">광고주를 추가하세요.</div>'}</div>
+      <div class="card"><h3>프로젝트(사이트) <span class="sp"><button class="btn small primary" id="add-site">프로젝트 추가</button></span></h3>
+        ${state.sites.length ? `<table><thead><tr><th>프로젝트</th><th>광고주</th><th>브랜드</th><th>키워드</th><th>경쟁사</th><th>진단</th><th></th></tr></thead><tbody>${state.sites.map(s => `<tr><td><b>${esc(s.name)}</b><div class="small mut">${esc(s.url)}</div></td><td>${esc(s.advertiserName)}</td><td>${esc(s.brand || '-')}</td><td><div class="chips">${(s.keywords || []).slice(0, 5).map(k => `<span class="chip">${esc(k)}</span>`).join('')}${s.keywords && s.keywords.length > 5 ? `<span class="chip">+${s.keywords.length - 5}</span>` : ''}</div></td><td class="small">${esc((s.competitors || []).join(', ') || '-')}</td><td>${s.lastAudit ? scorePill(s.lastAudit.summary.overall) + `<div class="small mut">${s.auditCount}회</div>` : '<span class="mut">-</span>'}</td><td class="nowrap right"><button class="btn small" data-sedit="${s.id}">수정</button> <button class="btn small danger" data-sdel="${s.id}">삭제</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">프로젝트를 추가하세요.</div>'}</div>`;
+    const advForm = (a = {}) => { modal(`<h3>${a.id ? '광고주 수정' : '광고주 추가'}</h3><form id="af"><label>광고주명 *<input type="text" name="name" value="${esc(a.name || '')}" required></label><label>담당자/연락처<input type="text" name="contact" value="${esc(a.contact || '')}"></label><label>메모<textarea name="memo">${esc(a.memo || '')}</textarea></label><div class="row"><button class="btn primary" type="submit">저장</button><button class="btn" type="button" id="mc">취소</button></div></form>`); $('#mc').onclick = closeModal; $('#af').onsubmit = async (e) => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); try { await api(a.id ? '/advertisers/' + a.id : '/advertisers', { method: a.id ? 'PUT' : 'POST', body: fd }); closeModal(); viewSettings(view); } catch (err) { toast(err.message, true); } }; };
+    $('#add-adv').onclick = () => advForm();
+    $$('[data-aedit]').forEach(b => b.onclick = () => advForm(state.advertisers.find(a => a.id === b.dataset.aedit)));
+    $$('[data-adel]').forEach(b => b.onclick = async () => { if (!confirm('광고주와 소속 사이트·데이터가 모두 삭제됩니다. 계속할까요?')) return; await api('/advertisers/' + b.dataset.adel, { method: 'DELETE' }); viewSettings(view); });
+    const openSite = (s) => { if (!state.advertisers.length) { toast('먼저 광고주를 추가하세요.', true); return; } modal(`<h3>${s && s.id ? '프로젝트 수정' : '프로젝트 추가'}</h3>${siteForm(s || {})}`); $('#mc').onclick = closeModal; $('#sf').onsubmit = async (e) => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); const id = fd.id; delete fd.id; try { const r = await api(id ? '/sites/' + id : '/sites', { method: id ? 'PUT' : 'POST', body: fd }); state.siteId = r.item.id; localStorage.setItem('siteId', r.item.id); closeModal(); toast('저장되었습니다.'); viewSettings(view); } catch (err) { toast(err.message, true); } }; };
+    $('#add-site').onclick = () => openSite();
+    $$('[data-sedit]').forEach(b => b.onclick = () => openSite(state.sites.find(s => s.id === b.dataset.sedit)));
+    $$('[data-sdel]').forEach(b => b.onclick = async () => { if (!confirm('프로젝트와 진단·프롬프트·리포트가 모두 삭제됩니다. 계속할까요?')) return; await api('/sites/' + b.dataset.sdel, { method: 'DELETE' }); viewSettings(view); });
+  }
+
+  // ---------- 7. 연동 관리 ----------
+  async function viewIntegrations(view) {
+    sitePicker(null);
+    const d = await api('/integrations'); state.aiAvailable = d.anthropic.configured; updateAiBadge();
+    const q = new URLSearchParams(location.hash.split('?')[1] || '');
+    if (q.get('gsc') === 'connected') toast('구글 서치 콘솔이 연결되었습니다.'); if (q.get('gsc') === 'error') toast('연결 실패: ' + (q.get('msg') || ''), true);
+    view.innerHTML = `
+      <div class="grid g2">
+        <div class="card"><h3>Claude API (AI 엔진) ${d.anthropic.configured ? '<span class="st pass">연동됨</span>' : '<span class="st warn">미연동</span>'}</h3>
+          <p class="mut small">브랜드 가시성 테스트, AI 전략 보고서, 프롬프트 자동 생성, 이미지 텍스트 추출(Vision)에 사용됩니다. 모델: <code>${esc(d.anthropic.model)}</code>${d.anthropic.source === 'env' ? ' · 환경변수 ANTHROPIC_API_KEY 사용 중' : ''}</p>
+          <form id="akf"><label>API 키<input type="password" name="apiKey" placeholder="sk-ant-..." autocomplete="off"></label><div class="row"><button class="btn primary" type="submit">저장</button>${d.anthropic.source === 'settings' ? '<button class="btn danger" type="button" id="ak-del">키 삭제</button>' : ''}</div></form></div>
+        <div class="card"><h3>Google Search Console ${d.google.connected ? '<span class="st pass">연결됨</span>' : d.google.configured ? '<span class="st info">인증 필요</span>' : '<span class="st warn">미설정</span>'}</h3>
+          <p class="mut small">Google Cloud Console에서 OAuth 클라이언트(웹 애플리케이션)를 만들고 승인된 리디렉션 URI에 아래 주소를 등록하세요.<br><code>${esc(d.google.redirectUri)}</code></p>
+          <form id="gf"><div class="grid g2"><label>Client ID<input type="text" name="clientId" placeholder="xxxx.apps.googleusercontent.com"></label><label>Client Secret<input type="password" name="clientSecret" autocomplete="off"></label></div><div class="row"><button class="btn" type="submit">저장</button>${d.google.configured ? `<a class="btn primary" href="/api/integrations/gsc/auth">${d.google.connected ? '다시 연결' : 'Google 계정 연결'}</a>` : ''}${d.google.connected ? '<button class="btn danger" type="button" id="gsc-dc">연결 해제</button>' : ''}</div></form></div>
+      </div>
+      ${d.google.connected ? `<div class="card"><h3>서치 콘솔 성과 (최근 28일)</h3><div class="row"><select id="gsc-site" style="max-width:360px"></select><select id="gsc-dim" style="max-width:160px"><option value="query">검색어</option><option value="page">페이지</option><option value="device">기기</option></select><button class="btn primary fixed" id="gsc-load">불러오기</button></div><div id="gsc-body" style="margin-top:12px"></div></div>` : ''}
+      <div class="card"><h3>네이버 서치어드바이저</h3><p class="mut small">${esc(d.naver.note)} 진단 결과의 "네이버" 항목(소유확인 메타, Yeti 허용, 사이트맵·RSS 제출)을 따라 <a href="${d.naver.url}" target="_blank" rel="noopener">서치어드바이저</a>에서 설정하세요.</p></div>
+      <div class="card"><h3>공개 주소</h3><p class="mut small">광고주 공유 링크는 <code>${esc(d.publicBaseUrl)}/r/…</code> 형식으로 생성됩니다. 도메인을 바꾸려면 환경변수 PUBLIC_BASE_URL을 설정하세요.</p></div>`;
+    $('#akf').onsubmit = async (e) => { e.preventDefault(); const key = e.target.apiKey.value.trim(); if (!key) return toast('키를 입력하세요.', true); await api('/integrations/anthropic', { method: 'POST', body: { apiKey: key } }); toast('저장되었습니다.'); viewIntegrations(view); };
+    const akd = $('#ak-del'); if (akd) akd.onclick = async () => { await api('/integrations/anthropic', { method: 'POST', body: { apiKey: '' } }); viewIntegrations(view); };
+    $('#gf').onsubmit = async (e) => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); if (!fd.clientId || !fd.clientSecret) return toast('Client ID와 Secret을 모두 입력하세요.', true); await api('/integrations/google', { method: 'POST', body: fd }); toast('저장되었습니다. Google 계정 연결을 진행하세요.'); viewIntegrations(view); };
+    const dc = $('#gsc-dc'); if (dc) dc.onclick = async () => { await api('/integrations/gsc/disconnect', { method: 'POST' }); viewIntegrations(view); };
+    if (d.google.connected) {
+      try { const { items } = await api('/integrations/gsc/sites'); $('#gsc-site').innerHTML = items.map(i => `<option value="${esc(i.siteUrl)}">${esc(i.siteUrl)} (${esc(i.permission)})</option>`).join('') || '<option value="">등록된 속성 없음</option>'; } catch (e) { $('#gsc-body').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+      $('#gsc-load').onclick = async () => { const b = $('#gsc-body'); progressBox(b, '불러오는 중...'); try { const { rows } = await api(`/integrations/gsc/performance?siteUrl=${encodeURIComponent($('#gsc-site').value)}&dimension=${$('#gsc-dim').value}`); b.innerHTML = rows.length ? `<table><thead><tr><th>${$('#gsc-dim').selectedOptions[0].text}</th><th class="right">클릭</th><th class="right">노출</th><th class="right">CTR</th><th class="right">평균 순위</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.key)}</td><td class="right">${r.clicks}</td><td class="right">${r.impressions}</td><td class="right">${r.ctr}%</td><td class="right">${r.position}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">데이터가 없습니다.</div>'; } catch (e) { b.innerHTML = `<p class="err">${esc(e.message)}</p>`; } };
+    }
+  }
+
+  // ---------- 라우터 ----------
+  const routes = { dashboard: ['대시보드', viewDashboard], prompts: ['프롬프트', viewPrompts], run: ['실행', viewRun], analysis: ['분석', viewAnalysis], tracking: ['성과추적', viewTracking], settings: ['프로젝트 설정', viewSettings], integrations: ['연동 관리', viewIntegrations] };
+  function updateAiBadge() { const b = $('#ai-badge'); b.textContent = state.aiAvailable ? 'AI 연동됨' : 'AI 미연동'; b.classList.toggle('on', state.aiAvailable); }
+  async function render() {
+    const key = (location.hash.replace(/^#\//, '').split('?')[0]) || 'dashboard';
+    const route = routes[key] || routes.dashboard;
+    $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === key));
+    $('#page-title').textContent = route[0];
+    $('#sidebar').classList.remove('open');
+    const view = $('#view'); view.innerHTML = '<div class="progress"><div class="spinner"></div><span>불러오는 중...</span></div>';
+    try { await loadSites(); await route[1](view); } catch (e) { if (e.message !== 'unauthorized') view.innerHTML = `<div class="card"><p class="err">${esc(e.message)}</p></div>`; }
+    updateAiBadge();
+  }
+  window.addEventListener('hashchange', render);
+  $('#logout').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
+  $('#menu-toggle').onclick = () => $('#sidebar').classList.toggle('open');
+  api('/me').then(j => { if (!j.user) location.href = '/login'; else { api('/integrations').then(d => { state.aiAvailable = d.anthropic.configured; updateAiBadge(); }).catch(() => {}); render(); } }).catch(() => {});
+})();

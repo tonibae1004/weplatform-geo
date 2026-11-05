@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>로그인 · Weplatform GEO</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body class="login-body">
+<div class="login-card">
+  <div class="logo"><span class="logo-mark">W</span><div><b>Weplatform GEO</b><small>AI 검색 최적화 플랫폼</small></div></div>
+  <h1>로그인</h1>
+  <form id="f">
+    <label>아이디<input name="username" autocomplete="username" required autofocus></label>
+    <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+    <div id="err" class="err" hidden></div>
+    <button class="btn primary wide" type="submit">로그인</button>
+  </form>
+</div>
+<script>
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }) });
+  const j = await r.json();
+  if (j.ok) location.href = '/'; else { const el = document.getElementById('err'); el.hidden = false; el.textContent = j.error || '로그인 실패'; }
+});
+</script>
+</body>
+</html>

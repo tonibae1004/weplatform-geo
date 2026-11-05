@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Weplatform GEO · AI 검색 최적화</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="logo"><span class="logo-mark">W</span><div><b>Weplatform GEO</b><small>AI 검색 최적화</small></div></div>
+    <nav>
+      <a href="#/dashboard" data-nav="dashboard"><span class="ic">▦</span>대시보드</a>
+      <a href="#/prompts" data-nav="prompts"><span class="ic">✎</span>프롬프트</a>
+      <a href="#/run" data-nav="run"><span class="ic">▶</span>실행</a>
+      <a href="#/analysis" data-nav="analysis"><span class="ic">◔</span>분석</a>
+      <a href="#/tracking" data-nav="tracking"><span class="ic">↗</span>성과추적</a>
+      <a href="#/settings" data-nav="settings"><span class="ic">⚙</span>프로젝트 설정</a>
+      <a href="#/integrations" data-nav="integrations"><span class="ic">⇄</span>연동 관리</a>
+    </nav>
+    <div class="sidebar-foot">
+      <span id="ai-badge" class="badge">AI 미연동</span>
+      <button class="btn ghost small" id="logout">로그아웃</button>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <button class="btn ghost small" id="menu-toggle">☰</button>
+      <div class="topbar-title" id="page-title">대시보드</div>
+      <div class="topbar-right" id="site-picker-wrap"></div>
+    </header>
+    <div class="content" id="view"></div>
+  </main>
+</div>
+<div id="toast" class="toast" hidden></div>
+<div id="modal" class="modal" hidden><div class="modal-card" id="modal-card"></div></div>
+<script src="/app.js"></script>
+</body>
+</html>

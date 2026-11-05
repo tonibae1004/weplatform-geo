@@ -1,0 +1,58 @@
+# Weplatform GEO — AI 검색 최적화(SEO / GEO / AEO) 플랫폼
+
+웹사이트 URL을 입력하면 SEO · GEO(생성형 AI 검색) · 네이버 · AEO를 자동 진단하고, 개선 작업(이미지→HTML 변환, 프롬프트 가시성 테스트, 전략 보고서, 광고주 공유 링크, 성과 추적)까지 지원하는 대시보드입니다.
+
+## 메뉴 구성
+
+| 메뉴 | 기능 |
+|---|---|
+| 대시보드 | URL 입력 즉시 진단, 평균 점수·추이·자주 발견되는 개선 과제 |
+| 프롬프트 | AI 검색에서 브랜드가 추천·인용되어야 하는 질문 관리, AI/템플릿 자동 생성 |
+| 실행 | 상품 정보 이미지 업로드 → 텍스트 추출 → 시맨틱 HTML + Product/FAQ JSON-LD 생성 |
+| 분석 | 브랜드 가시성(AI 답변 내 언급·순위·인용·감성), Off-site 언급(네이버·Bing), On-site 페이지 점수, 콘텐츠 사각지대, 개선 전략 보고서, 광고주 공유 링크(`/r/<token>`) |
+| 성과추적 | URL별 AI 인용 준비도 + 프롬프트 답변 내 인용 여부 추적, 추이 스파크라인 |
+| 프로젝트 설정 | 광고주 / 프로젝트(브랜드, 키워드, URL, 경쟁사) 관리 |
+| 연동 관리 | Claude API 키, Google Search Console OAuth, 네이버 서치어드바이저 안내 |
+
+## 진단 엔진
+
+- `src/crawler.js` — robots.txt(AI 봇/검색 봇 허용 여부), sitemap.xml, llms.txt, HTTP→HTTPS, 동일 도메인 최대 15페이지 BFS 크롤링, 페이지 구조 파싱(메타, 헤딩, JSON-LD, 이미지 alt, 텍스트 비율, 질문형 소제목, 수치/표 등)
+- `src/engines/seo.js` — 기술/온페이지 SEO 23개 항목
+- `src/engines/geo.js` — AI 크롤러 허용, llms.txt, 텍스트 기계가독성, 이미지 의존 정보, 스키마(Organization/Product/FAQ), 인용 가능성(질문형 구조·수치·표·E-E-A-T), 브랜드·키워드 일관성
+- `src/engines/naver.js` — 서치어드바이저 소유확인, Yeti 허용, 사이트맵/RSS, OG, 한국어 lang/타이틀, iframe, 본문 충분성
+- `src/engines/aeo.js` — 질문형 제목, FAQPage/HowTo, 답변 문단 길이, 표, 브레드크럼
+- `src/engines/index.js` — 가중 종합 점수(GEO 40% · SEO 30% · 네이버 15% · AEO 15%), 페이지별 점수, 콘텐츠 사각지대, 우선 개선과제
+
+AI 기능(브랜드 가시성, 전략 보고서, 프롬프트 생성, 이미지 Vision 추출)은 Claude API 키가 있을 때 동작하며, 없으면 규칙 기반/템플릿/tesseract OCR로 대체됩니다.
+
+## 로컬 실행
+
+```bash
+npm install
+npm start
+```
+
+http://localhost:3000 → 기본 계정 `weplatform01 / 63262653` (환경변수 `ADMIN_ID`, `ADMIN_PW`로 변경).
+
+환경변수는 `.env.example` 참고. 데이터는 `DATA_DIR`(기본 `./data`)의 `db.json`에 저장됩니다.
+
+## 배포 (Render, 항상 접속 가능한 공개 URL)
+
+1. 이 폴더를 GitHub 저장소로 push 합니다.
+2. https://dashboard.render.com → **New → Blueprint** → 저장소 선택 (`render.yaml` 자동 인식).
+3. 환경변수 입력: `ADMIN_PW`, `ANTHROPIC_API_KEY`(선택), `PUBLIC_BASE_URL`(예: `https://weplatform-geo.onrender.com`).
+4. 배포 완료 후 `https://<서비스명>.onrender.com` 으로 접속. 공유 링크는 `https://<서비스명>.onrender.com/r/<token>` 형식으로 생성됩니다.
+5. 커스텀 도메인(weplatform-geo.com)은 Render 서비스 Settings → Custom Domains에서 추가하고 DNS CNAME을 연결합니다.
+
+> Free 플랜은 15분 미접속 시 슬립되고 재배포 시 파일 데이터가 초기화됩니다. 데이터 유지가 필요하면 Starter 플랜 + `render.yaml`의 `disk` 주석을 해제하세요(`DATA_DIR=/var/data`).
+
+### Docker
+
+```bash
+docker build -t weplatform-geo .
+docker run -p 3000:3000 -v geo-data:/data -e ADMIN_PW=비밀번호 weplatform-geo
+```
+
+## Google Search Console 연동
+
+Google Cloud Console → OAuth 클라이언트(웹 애플리케이션) 생성 → 승인된 리디렉션 URI에 `https://<도메인>/api/integrations/gsc/callback` 등록 → 연동 관리 화면에 Client ID/Secret 입력 → Google 계정 연결.

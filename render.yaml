@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: weplatform-geo
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: ADMIN_ID
+        value: weplatform01
+      - key: ADMIN_PW
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: DATA_DIR
+        value: /var/data
+    # 유료 플랜에서는 아래 disk를 활성화하면 재배포 후에도 데이터가 유지됩니다 (free 플랜은 디스크 미지원).
+    # disk:
+    #   name: data
+    #   mountPath: /var/data
+    #   sizeGB: 1
