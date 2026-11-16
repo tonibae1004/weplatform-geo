@@ -1,6 +1,7 @@
 // 광고주 공유용 공개 리포트 페이지: /r/:token
 const express = require('express');
 const db = require('../db');
+const auth = require('../auth');
 const router = express.Router();
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -36,10 +37,23 @@ function ring(score, label) {
   return `<div class="ring"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="${r}" stroke="#e5e7eb" stroke-width="8" fill="none"/><circle cx="40" cy="40" r="${r}" stroke="${color}" stroke-width="8" fill="none" stroke-dasharray="${c}" stroke-dashoffset="${off}" stroke-linecap="round" transform="rotate(-90 40 40)"/><text x="40" y="45" text-anchor="middle" font-size="20" font-weight="700" fill="#111827">${score}</text></svg><div class="ring-label">${esc(label)}</div></div>`;
 }
 
-router.get('/r/:token', (req, res) => {
-  const r = db.get('reports', req.params.token);
-  if (!r) return res.status(404).send('<!doctype html><meta charset="utf-8"><title>리포트 없음</title><body style="font-family:sans-serif;padding:40px">리포트를 찾을 수 없거나 만료되었습니다.</body>');
-  db.update('reports', r.id, { views: (r.views || 0) + 1 });
+const notFound = (msg) => `<!doctype html><meta charset="utf-8"><title>리포트 없음</title><body style="font-family:sans-serif;padding:40px">${msg}</body>`;
+const latest = (col, pred) => db.find(col, pred).sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0] || null;
+
+// 사이트의 최신 진단·분석 결과로 리포트 스냅샷을 만든다 (공유 링크 생성과 PDF 출력이 같은 구조를 쓴다).
+function snapshotFor(site) {
+  const audit = latest('audits', x => x.siteId === site.id);
+  if (!audit) return null;
+  const run = (kind) => { const x = latest('promptRuns', p => p.siteId === site.id && p.kind === kind); return x ? x.result : null; };
+  const adv = db.get('advertisers', site.advertiserId);
+  return {
+    site: { url: site.url, name: site.name, brand: site.brand, keywords: site.keywords, competitors: site.competitors, advertiser: adv ? adv.name : '' },
+    audit: { createdAt: audit.createdAt, result: audit.result }, visibility: run('visibility'), offsite: run('offsite'), strategy: run('strategy')
+  };
+}
+
+// r = { title, snapshot }. opts.autoPrint: 열자마자 인쇄(PDF 저장) 창을 띄운다. opts.shared: 공유 링크로 열람 중인지.
+function buildHtml(r, opts = {}) {
   const s = r.snapshot; const a = s.audit.result; const sum = a.summary;
   const statusIcon = st => st === 'pass' ? '<span class="st pass">양호</span>' : st === 'warn' ? '<span class="st warn">주의</span>' : '<span class="st fail">개선</span>';
   const engineBlock = (key, e) => `<section class="card"><h3>${esc(e.name)} 진단 <span class="score">${e.score}점${e.max ? ` = 득점 ${e.earned} ÷ 배점 ${e.max} × 100` : ''}</span></h3><table class="checks"><thead><tr><th>판정</th><th>항목 · 측정 결과 · 산정 근거</th><th>득점/배점</th></tr></thead><tbody>${e.checks.map(c => `<tr><td class="stc">${statusIcon(c.status)}</td><td><div class="lbl">${esc(c.label)}${c.basisLabel ? ` <span class="bz ${esc(c.basis)}">${esc(c.basisLabel)}</span>` : ''}</div><div class="dt">${esc(c.detail)}</div>${c.status !== 'pass' && c.fix ? `<div class="fx">조치: ${esc(c.fix)}</div>` : ''}${c.rule ? `<div class="bs"><b>판정 기준</b> ${esc(c.rule)} · <b>데이터</b> ${esc(c.src)} · <b>참고</b> ${esc(c.ref)}</div>` : ''}</td><td class="pt">${c.max != null ? `${c.earned} / ${c.max}` : '-'}</td></tr>`).join('')}</tbody></table></section>`;
@@ -85,8 +99,29 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;b
 .bz{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:5px;vertical-align:middle}.bz.official{background:#dcfce7;color:#166534}.bz.practice{background:#e0e7ff;color:#3730a3}.bz.research{background:#cffafe;color:#155e75}.bz.heuristic{background:#fef3c7;color:#92400e}.bz.proposed{background:#f3e8ff;color:#6b21a8}
 .bs{font-size:12px;color:#64748b;margin-top:4px}.pt{white-space:nowrap;width:84px;font-variant-numeric:tabular-nums}
 footer{text-align:center;color:var(--mut);font-size:12px;margin-top:40px}.meta{color:var(--mut);font-size:13px}
-@media print{header{-webkit-print-color-adjust:exact}.card{break-inside:avoid}}
+.toolbar{position:sticky;top:0;z-index:10;background:#111827;color:#e5e7eb;padding:10px 16px;display:flex;gap:12px;align-items:center;justify-content:flex-end;flex-wrap:wrap;font-size:13px}
+.toolbar button{background:#4f46e5;color:#fff;border:0;border-radius:8px;padding:8px 16px;font-weight:700;font-size:14px;cursor:pointer}.toolbar button:hover{background:#4338ca}
+.toolbar .tip{opacity:.8;margin-right:auto}
+@page{size:A4;margin:13mm 11mm}
+@media print{
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.noprint{display:none!important}
+body{background:#fff;font-size:11.5px;line-height:1.45}
+.wrap{max-width:none;padding:0}
+header{padding:16px 0}header .wrap{padding:0 14px}header h1{font-size:20px}
+.card{margin:8px 0;padding:12px 14px;border-color:#d1d5db;border-radius:8px}
+h2{font-size:15px;margin:16px 0 4px;break-after:avoid}h3{font-size:13px;break-after:avoid}
+table{font-size:10.5px}td,th{padding:5px 6px}
+thead{display:table-header-group}
+tr,li,.ring,.kpi div,.note,.formula,.overall{break-inside:avoid}
+.overall .big{font-size:40px}.ring{width:96px}.ring svg{width:72px;height:72px}
+.kpi b{font-size:18px}.kpi div{padding:8px 10px}
+.md h2{font-size:14px}.md h3{font-size:12.5px}
+a{color:inherit;text-decoration:none}
+footer{margin-top:18px}
+}
 </style></head><body>
+<div class="toolbar noprint"><span class="tip">인쇄 창의 "대상"에서 <b>PDF로 저장</b>을 선택하면 PDF 파일로 저장됩니다. 배경 그래픽 옵션을 켜면 색상이 그대로 나옵니다.</span><button type="button" onclick="window.print()">PDF로 저장 / 인쇄</button></div>
 <header><div class="wrap"><h1>${esc(r.title)}</h1><p>${esc(s.site.advertiser ? s.site.advertiser + ' · ' : '')}${esc(s.site.url)} · 진단일 ${esc(String(s.audit.createdAt).slice(0, 10))}</p></div></header>
 <div class="wrap">
 <section class="card overall"><div><div class="big">${sum.overall}</div><div class="meta">종합 점수 / 100</div></div><div class="grade">등급 ${esc(sum.grade)}</div>
@@ -107,10 +142,31 @@ ${offOk ? `<h2>Off-site 노출 (검색 결과 표본)</h2><section class="card">
 <h2>On-site 페이지</h2><section class="card"><table><thead><tr><th>페이지</th><th>점수</th><th>단어</th><th>스키마</th><th>이슈</th></tr></thead><tbody>${a.pages.map(p => `<tr><td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title || p.url)}</a><div class="dt">${esc(p.url)}</div></td><td>${p.score}</td><td>${p.words}</td><td>${esc(p.schema.join(', ') || '-')}</td><td>${esc(p.issues.join(', ') || '-')}</td></tr>`).join('')}</tbody></table></section>
 ${methodBlock}
 <h2>상세 진단 항목</h2>${engineBlock('geo', a.engines.geo)}${engineBlock('seo', a.engines.seo)}${engineBlock('naver', a.engines.naver)}${engineBlock('aeo', a.engines.aeo)}
-<footer>Weplatform AI 검색 최적화 플랫폼 · 본 리포트는 자동 진단 결과이며 공유 링크로 열람 중입니다.</footer>
+<footer>Weplatform AI 검색 최적화 플랫폼 · 본 리포트는 자동 진단 결과입니다${opts.shared ? ' (공유 링크 열람)' : ''} · 진단일 ${esc(String(s.audit.createdAt).slice(0, 10))}</footer>
+${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){window.print()},500)})</script>' : ''}
 </div></body></html>`;
+  return html;
+}
+
+// 공유 리포트 (로그인 불필요). ?print=1 이면 열자마자 인쇄 창을 띄운다.
+router.get('/r/:token', (req, res) => {
+  const r = db.get('reports', req.params.token);
+  if (!r) return res.status(404).send(notFound('리포트를 찾을 수 없거나 만료되었습니다.'));
+  db.update('reports', r.id, { views: (r.views || 0) + 1 });
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(html);
+  res.send(buildHtml(r, { shared: true, autoPrint: req.query.print === '1' }));
+});
+
+// PDF 출력용 보기 (로그인 필요). 공유 링크를 만들지 않고 사이트의 최신 결과를 바로 인쇄한다.
+router.get('/print/:siteId', (req, res) => {
+  if (!auth.current(req)) return res.redirect('/login');
+  const site = db.get('sites', req.params.siteId);
+  if (!site) return res.status(404).send(notFound('사이트를 찾을 수 없습니다.'));
+  const snapshot = snapshotFor(site);
+  if (!snapshot) return res.status(400).send(notFound('아직 진단 결과가 없습니다. 먼저 사이트 진단을 실행하세요.'));
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(buildHtml({ title: `${site.brand || site.name} AI 검색 최적화 진단 보고서`, snapshot }, { autoPrint: req.query.auto !== '0' }));
 });
 
 module.exports = router;
