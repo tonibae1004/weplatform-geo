@@ -9,8 +9,7 @@ function run(crawl) {
   C.push(check('question-headings', '질문형 제목', q.length >= n * 0.3 ? 'pass' : q.length ? 'warn' : 'fail', 3,
     `질문형 H2/H3 보유 페이지 ${q.length}/${n}`, '검색 의도에 맞는 질문을 제목으로 쓰고 첫 문단에서 40~60단어로 바로 답하세요.'));
   C.push(check('faq-schema', 'FAQPage 스키마', types.has('faqpage') ? 'pass' : 'fail', 3, types.has('faqpage') ? 'FAQPage가 있습니다.' : 'FAQPage 스키마가 없습니다.', 'FAQ 섹션에 FAQPage JSON-LD를 적용하세요.'));
-  C.push(check('howto-schema', 'HowTo 스키마', types.has('howto') ? 'pass' : 'warn', 1, types.has('howto') ? 'HowTo가 있습니다.' : 'HowTo 스키마가 없습니다.', '절차형 콘텐츠에 HowTo 스키마를 적용하세요.'));
-  const direct = pages.filter(p => p.structure.paragraphs > 0 && p.structure.avgParagraphLen >= 80 && p.structure.avgParagraphLen <= 400);
+    const direct = pages.filter(p => p.structure.paragraphs > 0 && p.structure.avgParagraphLen >= 80 && p.structure.avgParagraphLen <= 400);
   C.push(check('answer-length', '답변 문단 길이 (80~400자)', direct.length >= n * 0.5 ? 'pass' : direct.length ? 'warn' : 'fail', 2,
     `적정 문단 페이지 ${direct.length}/${n}`, '한 문단에 하나의 답을 담고 핵심 결론을 첫 문장에 쓰세요.'));
   const tables = pages.filter(p => p.structure.tables > 0);

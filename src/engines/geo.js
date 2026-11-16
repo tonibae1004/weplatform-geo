@@ -13,18 +13,20 @@ function run(crawl, site = {}) {
   // --- AI 접근성 ---
   const blocked = KEY_AI_BOTS.filter(b => crawl.robots.aiBots[b] === 'blocked');
   const partial = KEY_AI_BOTS.filter(b => crawl.robots.aiBots[b] === 'partial');
-  C.push(check('ai-bots', 'AI 크롤러 허용 (GPTBot, ClaudeBot, PerplexityBot 등)', blocked.length === 0 ? 'pass' : blocked.length < 3 ? 'warn' : 'fail', 4,
-    blocked.length ? `차단된 AI 봇: ${blocked.join(', ')}${partial.length ? ' / 부분 제한: ' + partial.join(', ') : ''}` : '주요 AI 크롤러가 모두 허용됩니다.',
+  C.push(check('ai-bots', 'AI 크롤러 허용 (GPTBot, ClaudeBot, PerplexityBot 등)', blocked.length === 0 ? (partial.length ? 'warn' : 'pass') : blocked.length < 3 ? 'warn' : 'fail', 4,
+    blocked.length ? `홈 또는 수집한 모든 페이지가 차단된 AI 봇: ${blocked.join(', ')}${partial.length ? ' / 일부 페이지 차단: ' + partial.join(', ') : ''}`
+      : partial.length ? `수집한 페이지 일부가 차단된 AI 봇: ${partial.join(', ')}`
+        : `주요 AI 크롤러 6종(${KEY_AI_BOTS.join(', ')})이 수집한 ${crawl.robots.testedPaths || n}개 경로에 모두 접근할 수 있습니다.${crawl.robots.exists ? '' : ' (robots.txt가 없어 전체 허용으로 간주)'}`,
     'robots.txt에서 AI 봇 차단을 해제하세요. 학습만 거부하려면 GPTBot/CCBot만 제한하고 검색용 OAI-SearchBot·PerplexityBot·ClaudeBot은 허용하는 것이 좋습니다.',
     { bots: crawl.robots.aiBots }));
-  C.push(check('llms-txt', 'llms.txt 제공', crawl.llmsTxt.exists ? 'pass' : 'fail', 3,
-    crawl.llmsTxt.exists ? 'llms.txt가 있어 AI가 사이트 개요를 빠르게 파악할 수 있습니다.' : 'llms.txt가 없습니다.',
+  C.push(check('llms-txt', 'llms.txt 제공 (제안 표준)', crawl.llmsTxt.exists ? 'pass' : 'warn', 1,
+    crawl.llmsTxt.exists ? '/llms.txt가 있습니다. 다만 주요 AI 검색엔진이 이 파일을 실제로 사용한다고 공식 확인된 바는 없습니다.' : '/llms.txt가 없습니다. 제안 단계 표준이라 필수는 아닙니다.',
     '사이트 루트에 /llms.txt를 만들어 브랜드 소개, 핵심 페이지 목록, 제품/서비스 요약을 마크다운으로 제공하세요.'));
 
   // --- 콘텐츠 기계가독성 ---
-  const lowRatio = pages.filter(p => p.html.textRatio < 0.08);
-  C.push(check('text-ratio', '텍스트/HTML 비율', lowRatio.length === 0 ? 'pass' : lowRatio.length < n / 2 ? 'warn' : 'fail', 3,
-    lowRatio.length ? `텍스트 비율 8% 미만 페이지 ${lowRatio.length}/${n} (스크립트·이미지 위주)` : '본문 텍스트 비율이 양호합니다.',
+  const lowRatio = pages.filter(p => p.html.textRatio < 0.08 && p.text.words < 300);
+  C.push(check('text-ratio', 'HTML 내 텍스트 확보 (JS·이미지 의존도)', lowRatio.length === 0 ? 'pass' : lowRatio.length < n / 2 ? 'warn' : 'fail', 2,
+    lowRatio.length ? `서버가 내려준 HTML에서 텍스트 비율 8% 미만이면서 본문 300어절 미만인 페이지 ${lowRatio.length}/${n}` : '수집한 페이지 모두 HTML 안에 읽을 수 있는 본문 텍스트가 있습니다.',
     '핵심 정보를 이미지나 JS 렌더링이 아닌 HTML 텍스트로 제공하세요. SSR 또는 정적 HTML을 권장합니다.',
     { pages: lowRatio.slice(0, 5).map(p => ({ url: p.url, value: `${Math.round(p.html.textRatio * 100)}%` })) }));
   const imgHeavy = pages.filter(p => p.images.total > 8 && p.text.words < 300);

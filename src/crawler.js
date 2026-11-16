@@ -1,9 +1,11 @@
 // 사이트 크롤러: robots.txt / sitemap.xml / llms.txt 확인 후 동일 도메인 페이지를 수집하고 구조를 파싱한다.
+// 주의: JavaScript는 실행하지 않는다(서버가 내려준 HTML만 분석). 진단 목적상 robots.txt의 크롤링 제한은 따르지 않는다.
 const cheerio = require('cheerio');
 const { CRAWL_MAX_PAGES, CRAWL_TIMEOUT_MS, USER_AGENT } = require('./config');
 
 const AI_BOTS = ['GPTBot', 'ChatGPT-User', 'OAI-SearchBot', 'ClaudeBot', 'anthropic-ai', 'Claude-Web', 'PerplexityBot', 'Google-Extended', 'CCBot', 'Bytespider', 'Applebot-Extended', 'Amazonbot', 'cohere-ai', 'Meta-ExternalAgent'];
 const SEARCH_BOTS = ['Googlebot', 'Yeti', 'Bingbot', 'Daum'];
+const MOBILE_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 
 async function fetchText(url, opts = {}) {
   const ctrl = new AbortController();
@@ -14,7 +16,7 @@ async function fetchText(url, opts = {}) {
       redirect: 'follow',
       signal: ctrl.signal,
       headers: {
-        'User-Agent': USER_AGENT,
+        'User-Agent': opts.userAgent || USER_AGENT,
         'Accept': 'text/html,application/xhtml+xml,application/xml,text/plain;q=0.9,*/*;q=0.8',
         'Accept-Language': 'ko-KR,ko;q=0.9,en;q=0.8'
       }
@@ -38,29 +40,55 @@ function normalizeUrl(u) {
   try { const x = new URL(s); x.hash = ''; return x.toString(); } catch (e) { return null; }
 }
 
+// robots.txt 해석 (RFC 9309 / Google 파서 방식)
+// - user-agent 줄이 연속되면 한 그룹이고, 다른 지시어(crawl-delay, sitemap 포함)가 나오면 agent 목록이 닫힌다.
+// - 봇 이름과 정확히 일치하는 그룹(여러 개면 병합)을 쓰고, 없으면 * 그룹을 쓴다.
+// - 가장 긴 패턴이 이기고 길이가 같으면 allow가 이긴다. *와 $ 와일드카드를 지원한다. 빈 Disallow는 "제한 없음"이다.
 function parseRobots(txt) {
-  const groups = []; let cur = null;
+  const groups = []; let cur = null; let agentRun = false;
   const sitemaps = [];
   for (const raw of (txt || '').split(/\r?\n/)) {
     const line = raw.replace(/#.*/, '').trim(); if (!line) continue;
     const m = line.match(/^([A-Za-z-]+)\s*:\s*(.*)$/); if (!m) continue;
     const k = m[1].toLowerCase(), v = m[2].trim();
     if (k === 'user-agent') {
-      if (!cur || cur.rules.length) { cur = { agents: [], rules: [] }; groups.push(cur); }
+      if (!cur || !agentRun) { cur = { agents: [], rules: [] }; groups.push(cur); agentRun = true; }
       cur.agents.push(v.toLowerCase());
-    } else if ((k === 'disallow' || k === 'allow') && cur) cur.rules.push({ type: k, path: v });
-    else if (k === 'sitemap') sitemaps.push(v);
+    } else {
+      agentRun = false;
+      if ((k === 'disallow' || k === 'allow') && cur) cur.rules.push({ type: k, path: v });
+      else if (k === 'sitemap') sitemaps.push(v);
+    }
   }
-  function statusFor(agent) {
+  function rulesFor(agent) {
     const a = agent.toLowerCase();
-    const g = groups.find(x => x.agents.includes(a)) || groups.find(x => x.agents.includes('*'));
-    if (!g) return 'allowed';
-    const dis = g.rules.filter(r => r.type === 'disallow');
-    if (dis.some(r => r.path === '/')) return 'blocked';
-    if (dis.some(r => r.path)) return 'partial';
-    return 'allowed';
+    let gs = groups.filter(g => g.agents.includes(a));
+    if (!gs.length) gs = groups.filter(g => g.agents.includes('*'));
+    return gs.flatMap(g => g.rules);
   }
-  return { groups, sitemaps, statusFor };
+  function toRegex(pattern) {
+    const anchored = pattern.endsWith('$');
+    const body = (anchored ? pattern.slice(0, -1) : pattern).split('*').map(p => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+    return new RegExp('^' + body + (anchored ? '$' : ''));
+  }
+  function isAllowed(rules, path) {
+    let best = null;
+    for (const r of rules) {
+      if (!r.path) continue;
+      let ok = false; try { ok = toRegex(r.path).test(path); } catch (e) { ok = false; }
+      if (!ok) continue;
+      if (!best || r.path.length > best.path.length || (r.path.length === best.path.length && r.type === 'allow')) best = r;
+    }
+    return !best || best.type === 'allow';
+  }
+  // paths(홈 + 실제 수집한 페이지 경로)에 대해 판정: 홈 차단 또는 전부 차단=blocked, 일부 차단=partial, 없음=allowed
+  function evaluate(agent, paths) {
+    const rules = rulesFor(agent);
+    const blocked = paths.filter(p => !isAllowed(rules, p));
+    const status = blocked.length === 0 ? 'allowed' : (blocked.length === paths.length || !isAllowed(rules, '/')) ? 'blocked' : 'partial';
+    return { status, tested: paths.length, blockedPaths: blocked.slice(0, 5), blockedCount: blocked.length };
+  }
+  return { groups, sitemaps, evaluate };
 }
 
 function extractJsonLd($) {
@@ -77,6 +105,8 @@ function extractJsonLd($) {
 
 function parsePage(url, html, meta = {}) {
   const $ = cheerio.load(html);
+  // JSON-LD는 script 제거 전에 먼저 읽는다.
+  const jsonld = extractJsonLd($);
   $('script, style, noscript, svg').remove();
   const text = $('body').text().replace(/\s+/g, ' ').trim();
   const origin = new URL(url).origin;
@@ -95,7 +125,6 @@ function parsePage(url, html, meta = {}) {
   const headings = {};
   ['h1', 'h2', 'h3', 'h4'].forEach(h => { headings[h] = $(h).toArray().map(e => $(e).text().replace(/\s+/g, ' ').trim()).filter(Boolean); });
   const metaTag = (sel) => ($(sel).attr('content') || '').trim();
-  const jsonld = extractJsonLd($);
   const words = text.split(/\s+/).filter(Boolean);
   const questionHeadings = [...headings.h2, ...headings.h3].filter(h => /\?|어떻게|무엇|왜|방법|언제|어디|누가|how|what|why|when|where|which/i.test(h));
   const lists = $('ul, ol').length; const tables = $('table').length;
@@ -110,6 +139,7 @@ function parsePage(url, html, meta = {}) {
     canonical: ($('link[rel="canonical"]').attr('href') || '').trim(),
     lang: ($('html').attr('lang') || '').trim(),
     viewport: metaTag('meta[name="viewport"]'),
+    mobileAlternate: ($('link[rel="alternate"][media]').attr('href') || '').trim(),
     charset: ($('meta[charset]').attr('charset') || '').trim(),
     og: { title: metaTag('meta[property="og:title"]'), description: metaTag('meta[property="og:description"]'), image: metaTag('meta[property="og:image"]'), type: metaTag('meta[property="og:type"]'), url: metaTag('meta[property="og:url"]') },
     twitter: { card: metaTag('meta[name="twitter:card"]'), title: metaTag('meta[name="twitter:title"]') },
@@ -139,6 +169,27 @@ function parsePage(url, html, meta = {}) {
   };
 }
 
+const LOC_RE = /<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)\s*(?:\]\]>)?\s*<\/loc>/gi;
+const locs = (xml) => [...xml.matchAll(LOC_RE)].map(m => m[1].replace(/&amp;/g, '&'));
+
+// 사이트맵: urlset이면 URL 수, sitemapindex면 하위 사이트맵 수와 (최대 3개 하위 파일의) URL 수를 구분해 기록한다.
+async function readSitemap(candidates) {
+  for (const url of candidates) {
+    const r = await fetchText(url, { maxBytes: 800000 });
+    if (!r.ok) continue;
+    if (/<sitemapindex/i.test(r.body)) {
+      const children = locs(r.body); const urls = []; let fetched = 0;
+      for (const c of children.slice(0, 3)) {
+        const cr = await fetchText(c, { maxBytes: 800000 });
+        if (cr.ok && /<urlset/i.test(cr.body)) { fetched++; urls.push(...locs(cr.body)); }
+      }
+      return { exists: true, url, type: 'index', children: children.length, childrenFetched: fetched, count: urls.length, urls };
+    }
+    if (/<urlset/i.test(r.body)) { const urls = locs(r.body); return { exists: true, url, type: 'urlset', children: 0, childrenFetched: 0, count: urls.length, urls }; }
+  }
+  return { exists: false, url: '', type: '', children: 0, childrenFetched: 0, count: 0, urls: [] };
+}
+
 async function crawlSite(startUrl, opts = {}) {
   const maxPages = Math.min(opts.maxPages || CRAWL_MAX_PAGES, 40);
   const root = normalizeUrl(startUrl);
@@ -147,35 +198,33 @@ async function crawlSite(startUrl, opts = {}) {
   const log = [];
   const started = Date.now();
 
-  // 1) 사이트 레벨 파일
-  const [robotsRes, llmsRes, sitemapRes, httpRes] = await Promise.all([
+  // 1) 사이트 레벨 파일 + 모바일 UA 응답
+  const [robotsRes, llmsRes, httpRes, mobileRes] = await Promise.all([
     fetchText(origin + '/robots.txt', { maxBytes: 200000 }),
     fetchText(origin + '/llms.txt', { maxBytes: 200000 }),
-    fetchText(origin + '/sitemap.xml', { maxBytes: 500000 }),
-    origin.startsWith('https://') ? fetchText(origin.replace('https://', 'http://'), { maxBytes: 2000, timeout: 6000 }) : Promise.resolve(null)
+    origin.startsWith('https://') ? fetchText(origin.replace('https://', 'http://'), { maxBytes: 2000, timeout: 6000 }) : Promise.resolve(null),
+    fetchText(root, { maxBytes: 300000, userAgent: MOBILE_UA })
   ]);
   const robots = robotsRes.ok && !/<html/i.test(robotsRes.body) ? parseRobots(robotsRes.body) : null;
   const llmsOk = llmsRes.ok && !/<html/i.test(llmsRes.body.slice(0, 500)) && llmsRes.body.trim().length > 20;
-  let sitemapUrls = [];
-  let sitemapOk = sitemapRes.ok && /<(urlset|sitemapindex)/i.test(sitemapRes.body);
-  if (sitemapOk) sitemapUrls = [...sitemapRes.body.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1]);
-  if (!sitemapOk && robots && robots.sitemaps.length) {
-    const alt = await fetchText(robots.sitemaps[0], { maxBytes: 500000 });
-    if (alt.ok && /<(urlset|sitemapindex)/i.test(alt.body)) {
-      sitemapOk = true;
-      sitemapUrls = [...alt.body.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1]);
-    }
+  const sitemapCandidates = [...(robots ? robots.sitemaps : []), origin + '/sitemap.xml'].filter((v, i, a) => a.indexOf(v) === i).slice(0, 3);
+  const sitemap = await readSitemap(sitemapCandidates);
+  const sitemapUrls = sitemap.urls; delete sitemap.urls;
+  log.push(`robots.txt: ${robots ? '있음' : '없음'} / sitemap: ${sitemap.exists ? (sitemap.type === 'index' ? '인덱스(하위 ' + sitemap.children + '개)' : sitemap.count + '개 URL') : '없음'} / llms.txt: ${llmsOk ? '있음' : '없음'}`);
+  let mobile = { checked: false };
+  if (mobileRes.ok) {
+    let mHost = ''; try { mHost = new URL(mobileRes.url).host; } catch (e) { /* ignore */ }
+    mobile = { checked: true, finalUrl: mobileRes.url, separateHost: !!mHost && mHost !== new URL(root).host, hasViewport: /<meta[^>]+name=["']viewport["']/i.test(mobileRes.body) };
   }
-  log.push(`robots.txt: ${robots ? '있음' : '없음'} / sitemap.xml: ${sitemapOk ? sitemapUrls.length + '개 URL' : '없음'} / llms.txt: ${llmsOk ? '있음' : '없음'}`);
 
   // 2) 페이지 크롤링 (BFS, 동일 출처만)
   const queue = [root]; const seen = new Set([root]); const pages = []; const errors = [];
   const sameHost = (u) => { try { return new URL(u).origin === origin; } catch (e) { return false; } };
-  const skip = (u) => /\.(jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|ico|woff2?)(\?|$)/i.test(u) || /\/(wp-admin|cart|checkout|login|logout|account)\b/i.test(u);
+  const skip = (u) => /\.(jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|ico|woff2?|xml)(\?|$)/i.test(u) || /\/(wp-admin|cart|checkout|login|logout|account|basket|order|member|myshop)\b/i.test(u);
   for (const s of sitemapUrls.filter(sameHost).slice(0, maxPages)) if (!seen.has(s) && !skip(s)) { seen.add(s); queue.push(s); }
 
   while (queue.length && pages.length < maxPages) {
-    const batch = queue.splice(0, 4);
+    const batch = queue.splice(0, Math.min(4, maxPages - pages.length));
     const results = await Promise.all(batch.map(async u => ({ u, r: await fetchText(u, { maxBytes: 1500000 }) })));
     for (const { u, r } of results) {
       if (!r.ok || !/html/i.test(r.contentType)) { errors.push({ url: u, status: r.status, error: r.error || r.contentType }); continue; }
@@ -193,18 +242,29 @@ async function crawlSite(startUrl, opts = {}) {
     throw new Error(`사이트에 접속할 수 없습니다 (${first.error || 'HTTP ' + first.status}).`);
   }
   pages.forEach(p => { delete p.links.internalUrls; });
-  const emptyBots = (list) => Object.fromEntries(list.map(b => [b, 'allowed']));
+
+  // 3) robots.txt 판정: 홈 + 실제 수집한 페이지 경로가 각 봇에게 허용되는지 평가
+  const testPaths = [...new Set(['/', ...pages.map(p => { try { const u = new URL(p.url); return u.pathname + u.search; } catch (e) { return '/'; } })])];
+  const evalBots = (list) => {
+    const status = {}; const detail = {};
+    for (const b of list) {
+      const ev = robots ? robots.evaluate(b, testPaths) : { status: 'allowed', tested: testPaths.length, blockedPaths: [], blockedCount: 0 };
+      status[b] = ev.status; detail[b] = ev;
+    }
+    return { status, detail };
+  };
+  const ai = evalBots(AI_BOTS); const sb = evalBots(SEARCH_BOTS);
   return {
     root, origin, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started,
+    crawler: { userAgent: USER_AGENT, maxPages, jsRendered: false, respectsRobots: false },
     https: origin.startsWith('https://'),
     httpRedirectsToHttps: httpRes ? String(httpRes.url || '').startsWith('https://') : null,
-    robots: robots
-      ? { exists: true, sitemaps: robots.sitemaps, aiBots: Object.fromEntries(AI_BOTS.map(b => [b, robots.statusFor(b)])), searchBots: Object.fromEntries(SEARCH_BOTS.map(b => [b, robots.statusFor(b)])), raw: robotsRes.body.slice(0, 4000) }
-      : { exists: false, sitemaps: [], aiBots: emptyBots(AI_BOTS), searchBots: emptyBots(SEARCH_BOTS), raw: '' },
+    mobile,
+    robots: { exists: !!robots, sitemaps: robots ? robots.sitemaps : [], aiBots: ai.status, searchBots: sb.status, botDetail: { ...ai.detail, ...sb.detail }, testedPaths: testPaths.length, raw: robots ? robotsRes.body.slice(0, 6000) : '' },
     llmsTxt: { exists: llmsOk, raw: llmsOk ? llmsRes.body.slice(0, 4000) : '' },
-    sitemap: { exists: sitemapOk, count: sitemapUrls.length },
+    sitemap,
     pages, errors, log
   };
 }
 
-module.exports = { crawlSite, fetchText, parsePage, normalizeUrl, AI_BOTS, SEARCH_BOTS };
+module.exports = { crawlSite, fetchText, parsePage, parseRobots, normalizeUrl, AI_BOTS, SEARCH_BOTS };

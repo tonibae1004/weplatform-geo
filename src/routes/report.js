@@ -42,8 +42,27 @@ router.get('/r/:token', (req, res) => {
   db.update('reports', r.id, { views: (r.views || 0) + 1 });
   const s = r.snapshot; const a = s.audit.result; const sum = a.summary;
   const statusIcon = st => st === 'pass' ? '<span class="st pass">양호</span>' : st === 'warn' ? '<span class="st warn">주의</span>' : '<span class="st fail">개선</span>';
-  const engineBlock = (key, e) => `<section class="card"><h3>${esc(e.name)} 진단 <span class="score">${e.score}점</span></h3><table class="checks"><tbody>${e.checks.map(c => `<tr><td class="stc">${statusIcon(c.status)}</td><td><div class="lbl">${esc(c.label)}</div><div class="dt">${esc(c.detail)}</div>${c.status !== 'pass' && c.fix ? `<div class="fx">조치: ${esc(c.fix)}</div>` : ''}</td></tr>`).join('')}</tbody></table></section>`;
+  const engineBlock = (key, e) => `<section class="card"><h3>${esc(e.name)} 진단 <span class="score">${e.score}점${e.max ? ` = 득점 ${e.earned} ÷ 배점 ${e.max} × 100` : ''}</span></h3><table class="checks"><thead><tr><th>판정</th><th>항목 · 측정 결과 · 산정 근거</th><th>득점/배점</th></tr></thead><tbody>${e.checks.map(c => `<tr><td class="stc">${statusIcon(c.status)}</td><td><div class="lbl">${esc(c.label)}${c.basisLabel ? ` <span class="bz ${esc(c.basis)}">${esc(c.basisLabel)}</span>` : ''}</div><div class="dt">${esc(c.detail)}</div>${c.status !== 'pass' && c.fix ? `<div class="fx">조치: ${esc(c.fix)}</div>` : ''}${c.rule ? `<div class="bs"><b>판정 기준</b> ${esc(c.rule)} · <b>데이터</b> ${esc(c.src)} · <b>참고</b> ${esc(c.ref)}</div>` : ''}</td><td class="pt">${c.max != null ? `${c.earned} / ${c.max}` : '-'}</td></tr>`).join('')}</tbody></table></section>`;
   const vis = s.visibility; const off = s.offsite; const strat = s.strategy;
+  const offOk = off && off.scanned != null && !off.needsBrand;
+  const M = sum.methodology; const B = sum.breakdown;
+  const formula = B ? `<p class="formula"><b>산정식</b> 종합 ${sum.overall}점 = ${B.map(x => `${esc(x.name)} ${x.score}×${x.weight.toFixed(2)}`).join(' + ')} (반올림) · 영역 점수 = 항목 득점 합 ÷ 배점 합 × 100 · 항목 득점 = 배점 × (양호 1.0, 주의 0.5, 개선 0)</p>` : '';
+  let methodBlock = '';
+  if (M && B) {
+    const all = Object.values(a.engines).flatMap(e => e.checks);
+    const totalW = all.reduce((x, c) => x + (c.max || 0), 0) || 1;
+    const share = Object.entries(M.basisLevels).map(([k, v]) => { const cs = all.filter(c => c.basis === k); return { k, label: v.label, desc: v.desc, count: cs.length, pct: Math.round(cs.reduce((x, c) => x + c.max, 0) / totalW * 100) }; });
+    const g = M.grades.find(x => x.grade === sum.grade);
+    methodBlock = `<h2>점수 산정 근거와 한계</h2><section class="card">
+<h3>1. 계산 방법</h3>${formula}
+<table><thead><tr><th>영역</th><th>득점 / 배점</th><th>영역 점수</th><th>가중치</th><th>종합 기여</th></tr></thead><tbody>${B.map(x => `<tr><td>${esc(x.name)}</td><td>${x.earned} / ${x.max}</td><td>${x.score}</td><td>${Math.round(x.weight * 100)}%</td><td>${x.contribution}</td></tr>`).join('')}<tr><td colspan="4"><b>합계 (반올림)</b></td><td><b>${sum.overall}</b></td></tr></tbody></table>
+<p class="note warn">${esc(M.weightNote)}</p>
+<h3 style="margin-top:18px">2. 등급 기준</h3><p class="meta">${M.grades.map(x => `${x.grade}: ${x.min}~${x.max}점`).join(' · ')}${g ? ` → 현재 ${sum.overall}점은 ${g.grade} 등급 구간입니다.` : ''} ${esc(M.gradeNote)}</p>
+<h3 style="margin-top:18px">3. 항목별 근거 수준</h3><table><thead><tr><th>근거 수준</th><th>의미</th><th>항목 수</th><th>배점 비중</th></tr></thead><tbody>${share.map(x => `<tr><td><span class="bz ${x.k}">${esc(x.label)}</span></td><td class="dt">${esc(x.desc)}</td><td>${x.count}</td><td>${x.pct}%</td></tr>`).join('')}</tbody></table>
+<h3 style="margin-top:18px">4. 사용한 데이터</h3><ul>${M.dataSources.map(x => `<li><b>${esc(x.name)}</b> — ${esc(x.detail)}</li>`).join('')}</ul>
+<h3 style="margin-top:18px">5. 한계와 해석 시 주의</h3><ul>${M.limitations.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+<p class="meta">수집 시각 ${esc(String(M.crawl.startedAt).replace('T', ' ').slice(0, 16))} UTC · 분석 페이지 ${M.crawl.pages}개(최대 ${M.crawl.maxPages}개) · 접근 실패 ${M.crawl.errors}건 · 산정 기준 버전 ${esc(M.version)}</p></section>`;
+  }
   const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(r.title)}</title>
 <style>
 :root{--bg:#f6f7fb;--card:#fff;--ink:#111827;--mut:#6b7280;--line:#e5e7eb;--acc:#4f46e5}
@@ -61,6 +80,10 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;b
 .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.kpi div{background:#f9fafb;border-radius:10px;padding:14px}.kpi b{display:block;font-size:26px}.kpi span{color:var(--mut);font-size:13px}
 .md h2{font-size:19px;margin-top:22px}.md h3{display:block;font-size:16px;margin-top:16px}.md table{margin:8px 0}.md .sub{margin-left:20px;color:var(--mut);font-size:14px}
 .gap{display:inline-block;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:600}.gap.missing{background:#fee2e2;color:#991b1b}.gap.weak{background:#fef3c7;color:#92400e}.gap.partial{background:#e0e7ff;color:#3730a3}.gap.covered{background:#dcfce7;color:#166534}
+.note{background:#f1f5f9;border-left:3px solid #64748b;border-radius:8px;padding:10px 12px;font-size:13px;color:#334155;margin:10px 0}.note.warn{background:#fffbeb;border-left-color:#d97706;color:#78350f}
+.formula{margin:14px 0 0;padding:10px 12px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px;font-size:13px;flex-basis:100%}
+.bz{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:5px;vertical-align:middle}.bz.official{background:#dcfce7;color:#166534}.bz.practice{background:#e0e7ff;color:#3730a3}.bz.research{background:#cffafe;color:#155e75}.bz.heuristic{background:#fef3c7;color:#92400e}.bz.proposed{background:#f3e8ff;color:#6b21a8}
+.bs{font-size:12px;color:#64748b;margin-top:4px}.pt{white-space:nowrap;width:84px;font-variant-numeric:tabular-nums}
 footer{text-align:center;color:var(--mut);font-size:12px;margin-top:40px}.meta{color:var(--mut);font-size:13px}
 @media print{header{-webkit-print-color-adjust:exact}.card{break-inside:avoid}}
 </style></head><body>
@@ -70,18 +93,19 @@ footer{text-align:center;color:var(--mut);font-size:12px;margin-top:40px}.meta{c
 <div class="rings">${ring(sum.scores.seo, 'SEO')}${ring(sum.scores.geo, 'GEO (AI 검색)')}${ring(sum.scores.naver, '네이버')}${ring(sum.scores.aeo, 'AEO')}</div></section>
 <section class="card"><h3>사이트 기본 상태</h3><div class="kpi">
 <div><b>${sum.pagesCrawled}</b><span>분석 페이지</span></div><div><b>${sum.site.https ? '적용' : '미적용'}</b><span>HTTPS</span></div><div><b>${sum.site.sitemap ? '있음' : '없음'}</b><span>사이트맵</span></div><div><b>${sum.site.llmsTxt ? '있음' : '없음'}</b><span>llms.txt</span></div>
-<div><b>${Object.values(sum.site.aiBots).filter(v => v === 'blocked').length}</b><span>차단된 AI 봇</span></div>${vis && vis.available ? `<div><b>${vis.visibilityRate}%</b><span>AI 답변 브랜드 노출률</span></div><div><b>${vis.citationRate}%</b><span>사이트 인용률</span></div>` : ''}${off ? `<div><b>${off.total}</b><span>외부 언급 페이지</span></div>` : ''}
-</div></section>
+<div><b>${Object.values(sum.site.aiBots).filter(v => v === 'blocked').length}</b><span>차단된 AI 봇</span></div>${vis && vis.available ? `<div><b>${vis.visibilityRate}%</b><span>브랜드 언급률 (Claude 시뮬레이션)</span></div>` : ''}${offOk ? `<div><b>${off.total} / ${off.scanned}</b><span>검색 결과 표본 중 브랜드 언급</span></div>` : ''}
+</div>${formula}</section>
 <h2>우선 개선 과제</h2><section class="card"><ol class="pri">${a.priorities.slice(0, 12).map(p => `<li><span class="tag">${esc(p.engine)}</span><b>${esc(p.label)}</b> — ${esc(p.detail)}<div class="fx">조치: ${esc(p.fix)}</div></li>`).join('')}</ol></section>
 ${strat && strat.markdown ? `<h2>개선 전략 보고서</h2><section class="card md">${md(strat.markdown)}</section>` : ''}
-${vis && vis.available ? `<h2>AI 브랜드 가시성</h2><section class="card"><div class="kpi"><div><b>${vis.visibilityRate}%</b><span>노출률</span></div><div><b>${vis.citationRate}%</b><span>인용률</span></div><div><b>${vis.avgPosition || '-'}</b><span>평균 언급 순위</span></div><div><b>${vis.total}</b><span>테스트 프롬프트</span></div></div>
+${vis && vis.available ? `<h2>AI 브랜드 가시성 (시뮬레이션)</h2><section class="card"><p class="note">${esc((vis.method && vis.method.note) || 'Claude 모델 1종에게 웹 검색 없이 질문해 얻은 답변을 분석한 시뮬레이션입니다. 실제 ChatGPT·Perplexity·네이버 AI브리핑 답변을 수집한 값이 아닙니다.')}</p><div class="kpi"><div><b>${vis.visibilityRate}%</b><span>브랜드 언급률</span></div><div><b>${vis.citationRate}%</b><span>도메인 언급률</span></div><div><b>${vis.avgPosition || '-'}</b><span>평균 언급 순위 (모델 평가)</span></div><div><b>${vis.total}</b><span>테스트 프롬프트</span></div></div>
 <table style="margin-top:14px"><thead><tr><th>프롬프트</th><th>브랜드 언급</th><th>순위</th><th>감성</th><th>평가</th></tr></thead><tbody>${vis.results.map(x => `<tr><td>${esc(x.prompt)}</td><td>${x.mentioned ? '예' : '아니오'}</td><td>${x.position || '-'}</td><td>${esc(x.sentiment)}</td><td>${esc(x.summary || x.error || '')}</td></tr>`).join('')}</tbody></table>
 ${vis.topCompetitors && vis.topCompetitors.length ? `<p class="meta" style="margin-top:12px">AI 답변에 자주 등장한 경쟁 브랜드: ${vis.topCompetitors.map(c => esc(c.name) + ' (' + c.count + ')').join(', ')}</p>` : ''}</section>` : ''}
 <h2>콘텐츠 사각지대</h2><section class="card">${a.gaps.keywords.length ? `<table><thead><tr><th>키워드</th><th>상태</th><th>전용 페이지</th><th>본문 언급</th><th>제안</th></tr></thead><tbody>${a.gaps.keywords.map(g => `<tr><td>${esc(g.keyword)}</td><td><span class="gap ${g.level}">${g.level === 'missing' ? '없음' : g.level === 'weak' ? '약함' : g.level === 'partial' ? '부분' : '충분'}</span></td><td>${g.dedicatedPages}</td><td>${g.mentionPages}</td><td>${esc(g.suggestion)}</td></tr>`).join('')}</tbody></table>` : '<p class="meta">등록된 키워드가 없습니다.</p>'}
 ${a.gaps.generic.length ? `<ul style="margin-top:12px">${a.gaps.generic.map(g => `<li><b>${esc(g.topic)}</b> — ${esc(g.why)}</li>`).join('')}</ul>` : ''}</section>
-${off ? `<h2>Off-site 노출</h2><section class="card"><p class="meta">외부 언급 ${off.total}건 · 채널: ${off.byPlatform.map(p => esc(p.platform) + ' ' + p.count).join(', ') || '없음'}${off.recommendedChannels.length ? ' · 확보 권장 채널: ' + off.recommendedChannels.map(esc).join(', ') : ''}</p>
+${offOk ? `<h2>Off-site 노출 (검색 결과 표본)</h2><section class="card"><p class="note">${esc(off.note)} 출처: ${off.sources.map(esc).join(', ')}. 검색어: ${off.queries.map(esc).join(', ')}.</p><p class="meta">확인한 외부 검색 결과 ${off.scanned}건 중 제목·요약에 브랜드명이 있는 페이지 ${off.total}건 · 채널: ${off.byPlatform.map(p => esc(p.platform) + ' ' + p.count).join(', ') || '없음'}${off.notFoundChannels.length ? ' · 검색 결과 1페이지에서 발견되지 않은 채널: ' + off.notFoundChannels.map(esc).join(', ') : ''}</p>
 <table><thead><tr><th>채널</th><th>페이지</th></tr></thead><tbody>${off.mentions.slice(0, 15).map(m => `<tr><td>${esc(m.platform)}</td><td><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a><div class="dt">${esc(m.snippet)}</div></td></tr>`).join('')}</tbody></table></section>` : ''}
 <h2>On-site 페이지</h2><section class="card"><table><thead><tr><th>페이지</th><th>점수</th><th>단어</th><th>스키마</th><th>이슈</th></tr></thead><tbody>${a.pages.map(p => `<tr><td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title || p.url)}</a><div class="dt">${esc(p.url)}</div></td><td>${p.score}</td><td>${p.words}</td><td>${esc(p.schema.join(', ') || '-')}</td><td>${esc(p.issues.join(', ') || '-')}</td></tr>`).join('')}</tbody></table></section>
+${methodBlock}
 <h2>상세 진단 항목</h2>${engineBlock('geo', a.engines.geo)}${engineBlock('seo', a.engines.seo)}${engineBlock('naver', a.engines.naver)}${engineBlock('aeo', a.engines.aeo)}
 <footer>Weplatform AI 검색 최적화 플랫폼 · 본 리포트는 자동 진단 결과이며 공유 링크로 열람 중입니다.</footer>
 </div></body></html>`;

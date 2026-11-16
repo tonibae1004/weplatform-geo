@@ -43,7 +43,10 @@ async function trackUrl(track, site, prompts) {
         results.push({ promptId: p.id, prompt: p.text, citedUrl, citedDomain, mentionsTitle, answer: answer.slice(0, 1500) });
       } catch (e) { results.push({ promptId: p.id, prompt: p.text, error: e.message, citedUrl: false, citedDomain: false }); }
     }
-    citations = { available: true, results, citedUrlCount: results.filter(x => x.citedUrl).length, citedDomainCount: results.filter(x => x.citedDomain).length };
+    citations = {
+      available: true, results, citedUrlCount: results.filter(x => x.citedUrl).length, citedDomainCount: results.filter(x => x.citedDomain).length,
+      method: 'Claude 모델 1종에게 웹 검색 없이 질문해 얻은 답변에 이 URL·도메인 문자열이 들어 있는지 확인한 값입니다. 모델이 학습 지식으로 적은 출처이므로 실제 AI 검색 서비스(ChatGPT·Perplexity·네이버 AI브리핑)의 인용 여부와 다를 수 있고, 모델이 출처를 부정확하게 적을 수 있습니다.'
+    };
   }
   return {
     ok: true, status: r.status, ms: r.ms, title: page.title, words: page.text.words, schema: page.jsonldTypes,

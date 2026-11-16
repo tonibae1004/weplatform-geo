@@ -20,25 +20,34 @@ function run(crawl) {
     crawl.robots.exists ? 'robots.txt가 있습니다.' : 'robots.txt가 없습니다.',
     '사이트 루트에 robots.txt를 만들고 Sitemap 경로를 선언하세요.'));
   const blockedSearch = Object.entries(crawl.robots.searchBots).filter(([, v]) => v === 'blocked').map(([k]) => k);
-  C.push(check('search-bots', '검색엔진 봇 허용', blockedSearch.length ? 'fail' : 'pass', 3,
-    blockedSearch.length ? `차단된 검색 봇: ${blockedSearch.join(', ')}` : 'Googlebot, Yeti(네이버), Bingbot 모두 허용됩니다.',
-    'robots.txt에서 해당 봇의 Disallow: / 를 제거하세요.'));
-  C.push(check('sitemap', 'XML 사이트맵', crawl.sitemap.exists ? 'pass' : 'fail', 3,
-    crawl.sitemap.exists ? `sitemap.xml에 ${crawl.sitemap.count}개 URL이 있습니다.` : 'sitemap.xml을 찾을 수 없습니다.',
+  const partialSearch = Object.entries(crawl.robots.searchBots).filter(([, v]) => v === 'partial').map(([k]) => k);
+  const bd = crawl.robots.botDetail || {};
+  C.push(check('search-bots', '검색엔진 봇 허용', blockedSearch.length ? 'fail' : partialSearch.length ? 'warn' : 'pass', 3,
+    blockedSearch.length ? `홈 또는 수집한 모든 페이지가 차단된 봇: ${blockedSearch.join(', ')}`
+      : partialSearch.length ? `수집한 페이지 일부가 차단된 봇: ${partialSearch.map(b => `${b}(${(bd[b] || {}).blockedCount || 0}/${(bd[b] || {}).tested || 0}개, 예: ${((bd[b] || {}).blockedPaths || []).slice(0, 2).join(', ')})`).join(' / ')}`
+        : `Googlebot, Yeti(네이버), Bingbot, Daum 모두 수집한 ${crawl.robots.testedPaths || n}개 경로에 접근할 수 있습니다.${crawl.robots.exists ? '' : ' (robots.txt가 없어 전체 허용으로 간주)'}`,
+    'robots.txt에서 해당 봇에 적용되는 Disallow 규칙이 콘텐츠 페이지를 막지 않도록 수정하세요.'));
+  const sm = crawl.sitemap;
+  C.push(check('sitemap', 'XML 사이트맵', sm.exists ? 'pass' : 'fail', 3,
+    sm.exists ? (sm.type === 'index' ? `사이트맵 인덱스에 하위 사이트맵 ${sm.children}개가 있습니다 (그중 ${sm.childrenFetched}개를 열어 URL ${sm.count}개 확인).` : `사이트맵에 URL ${sm.count}개가 있습니다.`) + ` 위치: ${sm.url}` : '/sitemap.xml과 robots.txt의 Sitemap 선언 어디에서도 사이트맵을 찾지 못했습니다.',
     'sitemap.xml을 생성해 루트에 올리고 Google Search Console·네이버 서치어드바이저에 제출하세요.'));
 
   const slow = pages.filter(p => p.ms > 2500);
-  C.push(check('ttfb', '응답 속도', slow.length === 0 ? 'pass' : slow.length < n / 2 ? 'warn' : 'fail', 2,
-    `평균 응답 ${Math.round(pages.reduce((a, p) => a + p.ms, 0) / n)}ms, 2.5초 초과 페이지 ${slow.length}개`,
-    '서버 캐싱, CDN, 이미지 최적화로 응답 시간을 줄이세요.'));
+  C.push(check('ttfb', '서버 응답 시간 (크롤러 측정)', slow.length === 0 ? 'pass' : slow.length < n / 2 ? 'warn' : 'fail', 2,
+    `진단 서버에서 HTML을 받기까지 평균 ${Math.round(pages.reduce((a, p) => a + p.ms, 0) / n)}ms, 2.5초 초과 페이지 ${slow.length}개. 실제 사용자 체감 속도(Core Web Vitals)와는 다른 값입니다.`,
+    '서버 캐싱, CDN으로 HTML 응답 시간을 줄이세요. 사용자 체감 속도는 PageSpeed Insights로 별도 확인하세요.'));
   const heavy = pages.filter(p => p.html.bytes > 1500000);
   C.push(check('html-size', 'HTML 크기', heavy.length ? 'warn' : 'pass', 1,
     heavy.length ? `1.5MB 초과 HTML ${heavy.length}개` : 'HTML 문서 크기가 적정합니다.',
     '인라인 스크립트/스타일을 분리하고 불필요한 마크업을 제거하세요.'));
   const noViewport = pages.filter(p => !p.viewport);
-  C.push(check('viewport', '모바일 viewport', noViewport.length === 0 ? 'pass' : noViewport.length < n ? 'warn' : 'fail', 2,
-    noViewport.length ? `viewport 메타 누락 ${noViewport.length}/${n}` : '모든 페이지에 viewport 메타가 있습니다.',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">를 추가하세요.'));
+  const mob = crawl.mobile || {};
+  const separateMobile = mob.checked && mob.hasViewport && (mob.separateHost || pages.some(p => p.mobileAlternate));
+  C.push(check('viewport', '모바일 대응', noViewport.length === 0 || separateMobile ? 'pass' : noViewport.length < n ? 'warn' : 'fail', 2,
+    noViewport.length === 0 ? '수집한 모든 페이지에 viewport 메타가 있습니다.'
+      : separateMobile ? `데스크톱 HTML에는 viewport가 없지만(${noViewport.length}/${n}), 모바일 기기로 요청하면 별도 모바일 페이지(${mob.finalUrl})가 제공됩니다.`
+        : `viewport 메타 누락 ${noViewport.length}/${n}, 모바일 기기로 요청해도 모바일용 페이지가 확인되지 않았습니다.`,
+    '<meta name="viewport" content="width=device-width, initial-scale=1">를 추가하거나 반응형 레이아웃을 적용하세요.'));
   const noLang = pages.filter(p => !p.lang);
   C.push(check('lang', 'html lang 속성', noLang.length === 0 ? 'pass' : 'warn', 1,
     noLang.length ? `lang 속성 누락 ${noLang.length}/${n}` : 'lang 속성이 설정되어 있습니다.',

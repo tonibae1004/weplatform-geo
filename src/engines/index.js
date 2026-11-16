@@ -4,8 +4,21 @@ const geo = require('./geo');
 const naver = require('./naver');
 const aeo = require('./aeo');
 const { grade } = require('./util');
+const { META, BASIS, WEIGHTS, methodology } = require('./meta');
 
-const WEIGHTS = { seo: 0.3, geo: 0.4, naver: 0.15, aeo: 0.15 };
+const FACTOR = { pass: 1, warn: 0.5, fail: 0 };
+// 항목마다 득점, 근거 수준, 사용 데이터, 판정 기준을 붙인다.
+function enrich(engine) {
+  let earned = 0; let max = 0;
+  for (const c of engine.checks) {
+    const m = META[c.id] || { basis: 'heuristic', ref: '', src: '', rule: '' };
+    c.max = c.weight; c.earned = +(c.weight * FACTOR[c.status]).toFixed(1);
+    c.basis = m.basis; c.basisLabel = (BASIS[m.basis] || {}).label || ''; c.ref = m.ref; c.src = m.src; c.rule = m.rule;
+    earned += c.earned; max += c.max;
+  }
+  engine.earned = +earned.toFixed(1); engine.max = max;
+  return engine;
+}
 
 function pageScore(p) {
   let s = 0; const max = 12;
@@ -14,7 +27,7 @@ function pageScore(p) {
   if (p.h1Count === 1) s += 1;
   if (p.headings.h2.length) s += 1;
   if (p.text.words >= 300) s += 2; else if (p.text.words >= 150) s += 1;
-  if (p.html.textRatio >= 0.1) s += 1;
+  if (p.html.textRatio >= 0.08 || p.text.words >= 300) s += 1;
   if (p.jsonldTypes.length && !p.jsonldTypes.includes('__invalid__')) s += 2;
   if (p.structure.questionHeadings.length || p.structure.faqSections) s += 1;
   if (p.structure.numericFacts >= 3 || p.structure.tables) s += 1;
@@ -28,7 +41,7 @@ function pageIssues(p) {
   if (!p.description) out.push('메타 설명 없음');
   if (p.h1Count === 0) out.push('H1 없음'); else if (p.h1Count > 1) out.push('H1 중복');
   if (p.text.words < 150) out.push('본문 부족');
-  if (p.html.textRatio < 0.08) out.push('텍스트 비율 낮음');
+  if (p.html.textRatio < 0.08 && p.text.words < 300) out.push('HTML 내 텍스트 부족');
   if (!p.jsonldTypes.length) out.push('스키마 없음');
   if (p.images.total && p.images.missingAlt / p.images.total >= 0.3) out.push('alt 누락 다수');
   if (!p.canonical) out.push('canonical 없음');
@@ -76,15 +89,16 @@ function priorities(engines) {
     for (const c of eng.checks) {
       if (c.status === 'pass') continue;
       const impact = c.weight * (c.status === 'fail' ? 1 : 0.5) * (key === 'geo' ? 1.3 : 1);
-      all.push({ engine: eng.name, engineKey: key, id: c.id, label: c.label, status: c.status, impact: +impact.toFixed(1), detail: c.detail, fix: c.fix });
+      all.push({ engine: eng.name, engineKey: key, id: c.id, label: c.label, status: c.status, impact: +impact.toFixed(1), lost: +(c.max - c.earned).toFixed(1), basis: c.basis, basisLabel: c.basisLabel, detail: c.detail, fix: c.fix });
     }
   }
   return all.sort((a, b) => b.impact - a.impact);
 }
 
 function runAudit(crawl, site = {}) {
-  const engines = { seo: seo.run(crawl), geo: geo.run(crawl, site), naver: naver.run(crawl), aeo: aeo.run(crawl) };
+  const engines = { seo: enrich(seo.run(crawl)), geo: enrich(geo.run(crawl, site)), naver: enrich(naver.run(crawl)), aeo: enrich(aeo.run(crawl)) };
   const overall = Math.round(Object.entries(WEIGHTS).reduce((a, [k, w]) => a + engines[k].score * w, 0));
+  const breakdown = Object.entries(WEIGHTS).map(([k, w]) => ({ key: k, name: engines[k].name, score: engines[k].score, earned: engines[k].earned, max: engines[k].max, weight: w, contribution: +(engines[k].score * w).toFixed(1) }));
   const pages = crawl.pages.map(p => ({
     url: p.url, title: p.title, status: p.status, ms: p.ms, words: p.text.words, textRatio: p.html.textRatio,
     images: p.images.total, missingAlt: p.images.missingAlt, h1: p.h1Count, schema: p.jsonldTypes.filter(t => t !== '__invalid__'),
@@ -92,11 +106,11 @@ function runAudit(crawl, site = {}) {
     description: p.description, canonical: p.canonical
   }));
   const summary = {
-    overall, grade: grade(overall),
+    overall, grade: grade(overall), breakdown, methodology: methodology(crawl),
     scores: { seo: engines.seo.score, geo: engines.geo.score, naver: engines.naver.score, aeo: engines.aeo.score },
     counts: Object.fromEntries(Object.entries(engines).map(([k, e]) => [k, { pass: e.checks.filter(c => c.status === 'pass').length, warn: e.checks.filter(c => c.status === 'warn').length, fail: e.checks.filter(c => c.status === 'fail').length }])),
     pagesCrawled: crawl.pages.length, errors: crawl.errors.length, durationMs: crawl.durationMs,
-    site: { https: crawl.https, robots: crawl.robots.exists, sitemap: crawl.sitemap.exists, llmsTxt: crawl.llmsTxt.exists, aiBots: crawl.robots.aiBots, searchBots: crawl.robots.searchBots }
+    site: { https: crawl.https, robots: crawl.robots.exists, sitemap: crawl.sitemap.exists, sitemapInfo: crawl.sitemap, llmsTxt: crawl.llmsTxt.exists, aiBots: crawl.robots.aiBots, searchBots: crawl.robots.searchBots, mobile: crawl.mobile }
   };
   return { summary, engines, pages, gaps: contentGaps(crawl, site), priorities: priorities(engines).slice(0, 25) };
 }

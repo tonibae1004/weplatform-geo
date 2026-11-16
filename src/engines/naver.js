@@ -5,13 +5,14 @@ function run(crawl) {
   const pages = crawl.pages; const n = pages.length; const home = pages[0];
   const C = [];
 
-  C.push(check('naver-verify', '네이버 사이트 소유확인 메타', home.naverVerification ? 'pass' : 'fail', 3,
-    home.naverVerification ? 'naver-site-verification 메타가 있습니다.' : '네이버 서치어드바이저 소유확인 메타가 없습니다.',
+  C.push(check('naver-verify', '네이버 사이트 소유확인 메타', home.naverVerification ? 'pass' : 'warn', 3,
+    home.naverVerification ? '홈 HTML에 naver-site-verification 메타가 있습니다.' : '홈 HTML에 소유확인 메타가 없습니다. HTML 파일 업로드 방식으로 인증했다면 등록되어 있을 수 있어 외부에서는 확정할 수 없습니다.',
     '네이버 서치어드바이저(searchadvisor.naver.com)에 사이트를 등록하고 소유확인 메타태그를 <head>에 추가하세요.'));
+  const yd = (crawl.robots.botDetail || {}).Yeti || {};
   C.push(check('yeti', 'Yeti(네이버 봇) 허용', crawl.robots.searchBots.Yeti === 'blocked' ? 'fail' : crawl.robots.searchBots.Yeti === 'partial' ? 'warn' : 'pass', 3,
-    `robots.txt 상태: ${crawl.robots.searchBots.Yeti}`, 'robots.txt에 "User-agent: Yeti / Allow: /"를 명시하세요.'));
+    crawl.robots.searchBots.Yeti === 'allowed' ? `Yeti가 수집한 ${yd.tested || n}개 경로에 모두 접근할 수 있습니다.${crawl.robots.exists ? '' : ' (robots.txt 없음)'}` : `Yeti에게 차단된 경로 ${yd.blockedCount || 0}/${yd.tested || 0}개 (예: ${(yd.blockedPaths || []).slice(0, 3).join(', ')})`, 'robots.txt에 "User-agent: Yeti / Allow: /"를 명시하세요.'));
   C.push(check('naver-sitemap', '사이트맵 제출 준비', crawl.sitemap.exists ? 'pass' : 'fail', 2,
-    crawl.sitemap.exists ? 'sitemap.xml이 있어 서치어드바이저에 제출할 수 있습니다.' : 'sitemap.xml이 없습니다.', '사이트맵을 생성하고 서치어드바이저 > 요청 > 사이트맵 제출에서 등록하세요.'));
+    crawl.sitemap.exists ? '사이트맵 파일이 있습니다. 서치어드바이저에 실제로 제출했는지는 외부에서 확인할 수 없습니다.' : '사이트맵 파일이 없습니다.', '사이트맵을 생성하고 서치어드바이저 > 요청 > 사이트맵 제출에서 등록하세요.'));
   C.push(check('rss', 'RSS 피드', home.rss ? 'pass' : 'warn', 2,
     home.rss ? `RSS: ${home.rss}` : 'RSS 피드가 없습니다.', '블로그/뉴스 섹션이 있다면 RSS를 제공하고 서치어드바이저에 제출하면 수집이 빨라집니다.'));
   const noOg = pages.filter(p => !p.og.title || !p.og.image || !p.og.description);
@@ -24,8 +25,10 @@ function run(crawl) {
   C.push(check('charset', 'UTF-8 인코딩', badCharset.length ? 'fail' : 'pass', 1,
     badCharset.length ? `UTF-8이 아닌 페이지 ${badCharset.length}개` : 'UTF-8 인코딩입니다.', '<meta charset="UTF-8">로 통일하세요.'));
   const noViewport = pages.filter(p => !p.viewport);
-  C.push(check('naver-mobile', '모바일 최적화', noViewport.length === 0 ? 'pass' : 'warn', 2,
-    noViewport.length ? `viewport 누락 ${noViewport.length}/${n}` : '모바일 viewport가 설정되어 있습니다.', '네이버는 모바일 검색 비중이 높습니다. 반응형 레이아웃을 적용하세요.'));
+  const mob = crawl.mobile || {};
+  const mobileOk = noViewport.length === 0 || (mob.checked && mob.hasViewport);
+  C.push(check('naver-mobile', '모바일 최적화', mobileOk ? 'pass' : 'warn', 2,
+    noViewport.length === 0 ? '수집한 모든 페이지에 viewport가 설정되어 있습니다.' : mobileOk ? `모바일 기기로 요청하면 모바일용 페이지(${mob.finalUrl})가 제공됩니다.` : `viewport 누락 ${noViewport.length}/${n}`, '네이버는 모바일 검색 비중이 높습니다. 반응형 레이아웃을 적용하세요.'));
   const titleKo = pages.filter(p => /[가-힣]/.test(p.title));
   C.push(check('ko-title', '한국어 타이틀', titleKo.length >= n * 0.5 ? 'pass' : 'warn', 1,
     `한글 타이틀 ${titleKo.length}/${n}`, '네이버 이용자의 검색어에 맞춰 한국어 키워드를 타이틀에 포함하세요.'));
