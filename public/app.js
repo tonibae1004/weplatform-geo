@@ -306,7 +306,14 @@
               <details style="margin-top:10px"><summary>소스 / 매체 상위 ${gl.sources.length}개</summary><table><thead><tr><th>소스 / 매체</th><th class="right">세션</th><th class="right">사용자</th><th class="right">참여 세션</th></tr></thead><tbody>${gl.sources.map(x => `<tr><td>${esc(x.source)} / ${esc(x.medium)}</td><td class="right">${num(x.sessions)}</td><td class="right">${num(x.totalUsers)}</td><td class="right">${num(x.engagedSessions)}</td></tr>`).join('')}</tbody></table></details>`;
           }
         }
+        // 실무 개선안 (채널·유입): 수집된 데이터에서 도출한 실행 목록
+        const plan = d.actionPlan ? d.actionPlan.channelItems : [];
+        if (plan.length) {
+          html += `<h4 class="mh">실무 개선안 (채널·유입 실행 계획)</h4><div class="note">${esc(d.actionPlan.note)} 사이트 진단 과제까지 합친 전체 실행 계획은 PDF 출력과 공유 리포트의 마지막에 실립니다.</div>
+            <table class="plan"><thead><tr><th>시기 · 영역</th><th>과제 · 근거 · 실행 방법</th><th>담당 · 난이도</th></tr></thead><tbody>${plan.map((it, i) => `<tr><td class="pw"><span class="st wh ${it.when}">${esc(it.whenLabel)}</span><div class="small mut">${esc(it.area)}</div></td><td><div class="lbl">${esc(it.title)}</div><div class="dt"><b>근거</b> ${esc(it.evidence)}</div><ol class="steps">${it.steps.map(x => `<li>${esc(x)}</li>`).join('')}</ol>${it.list ? `<div class="small"><b>${esc(it.listLabel)}</b><ul class="steps">${it.list.map(l => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.text)}</a> <span class="mut">(${esc(l.meta)})</span></li>`).join('')}</ul></div>` : ''}${it.snippet ? `<div class="small" style="margin-top:6px"><b>${esc(it.snippetLabel)}</b> <button class="btn small" data-snip="${i}">복사</button></div><pre class="snip">${esc(it.snippet)}</pre>` : ''}</td><td class="pw">${esc(it.owner)}<div class="small mut">난이도 ${esc(it.effortLabel)}</div></td></tr>`).join('')}</tbody></table>`;
+        } else if (cr && cr.registered) html += '<h4 class="mh">실무 개선안 (채널·유입 실행 계획)</h4><div class="note">현재 데이터에서 도출된 채널·유입 개선 과제가 없습니다.</div>';
         body.innerHTML = html;
+        $$('[data-snip]', body).forEach(b => b.onclick = () => copyText(plan[+b.dataset.snip].snippet));
         const ad = $('#add-disc'); if (ad) ad.onclick = async () => { try { await api(`/sites/${s.id}/channels`, { method: 'POST', body: { urls: cr.discovered.map(x => x.url) } }); toast('채널을 등록했습니다. 다시 분석합니다.'); await loadSites(); const j = await api(`/sites/${s.id}/analysis/channels`, { method: 'POST' }); await waitJob(j.jobId); viewAnalysis(view); } catch (e) { toast(e.message, true); } };
         const gb = $('#ga4-load'); if (gb) gb.onclick = async () => { progressBox($('#ga4-prog'), 'GA4에서 유입 데이터를 불러오는 중...'); try { await api(`/sites/${s.id}/ga4`); toast('불러왔습니다.'); viewAnalysis(view); } catch (e) { $('#ga4-prog').innerHTML = `<div class="note warn">${esc(e.message)}</div>`; } };
       } else if (analysisTab === 'onsite') {

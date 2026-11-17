@@ -14,6 +14,7 @@ const ocr = require('../ocr');
 const platforms = require('../platforms');
 const channels = require('../services/channels');
 const ga4 = require('../ga4');
+const actions = require('../services/actions');
 const reportRouter = require('./report');
 
 const router = express.Router();
@@ -268,6 +269,7 @@ router.get('/sites/:id/analysis', (req, res) => {
   const audit = latestAudit(site.id);
   res.json({ ok: true, site: siteView(site), audit: audit ? { id: audit.id, createdAt: audit.createdAt, result: audit.result, crawlMeta: audit.crawlMeta } : null,
     visibility: latestRun(site.id, 'visibility'), offsite: latestRun(site.id, 'offsite'), strategy: latestRun(site.id, 'strategy'), aiAvailable: ai.available(),
+    actionPlan: actions.plan(site, { audit: audit ? audit.result : null, channels: (latestRun(site.id, 'channels') || {}).result, ga4: (latestRun(site.id, 'ga4') || {}).result }),
     channels: latestRun(site.id, 'channels'), ga4: { googleConfigured: gsc.configured(), connected: gsc.connected(), propertyId: site.ga4PropertyId || '', last: latestRun(site.id, 'ga4') } });
 });
 // 채널·유입 경로 분석 (사이트 → 채널 링크는 최근 진단 때 수집한 페이지 기준)

@@ -2,6 +2,7 @@
 const express = require('express');
 const db = require('../db');
 const auth = require('../auth');
+const actions = require('../services/actions');
 const router = express.Router();
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -76,6 +77,12 @@ ${ch.checks.length ? `<h3 style="margin-top:18px">유입 경로 점검</h3><tabl
 ${ga ? `<h3 style="margin-top:18px">실제 유입 (GA4, 최근 ${ga.days}일)</h3><p class="note">${esc(ga.note)}</p><table><thead><tr><th>채널 그룹</th><th>세션</th><th>비중</th><th>사용자</th><th>참여 세션</th></tr></thead><tbody>${ga.groups.map(g => `<tr><td>${esc(g.channelGroup)}</td><td>${num(g.sessions)}</td><td>${ga.totalSessions ? Math.round(g.sessions / ga.totalSessions * 100) : 0}%</td><td>${num(g.totalUsers)}</td><td>${num(g.engagedSessions)}</td></tr>`).join('')}</tbody></table>` : '<p class="meta" style="margin-top:12px">실제 유입량(세션 수)은 GA4를 연동하지 않아 이 리포트에 포함되지 않았습니다.</p>'}
 <ul class="meta" style="margin-top:10px">${ch.method.limits.map(x => `<li>${esc(x)}</li>`).join('')}</ul></section>`;
   }
+  // 실무 개선안 (리포트 마지막 섹션): 사이트 진단 + 채널·유입 데이터에서 도출한 실행 목록
+  const P = actions.plan({ url: s.site.url, brand: s.site.brand }, { audit: a, channels: ch, ga4: ga });
+  const planBlock = P.items.length ? `<h2>실무 개선안 (실행 계획)</h2><section class="card">
+<p class="note">${esc(P.note)}</p>
+<p class="meta">즉시 ${P.counts.now}건 · 단기 ${P.counts.short}건 · 중기 ${P.counts.mid}건</p>
+<table class="plan"><thead><tr><th>시기 · 영역</th><th>과제 · 근거 · 실행 방법</th><th>담당 · 난이도</th></tr></thead><tbody>${P.items.map(it => `<tr><td class="pw"><span class="wh ${it.when}">${esc(it.whenLabel)}</span><div class="dt">${esc(it.area)}</div></td><td><div class="lbl">${esc(it.title)}</div><div class="dt"><b>근거</b> ${esc(it.evidence)}</div><ol class="steps">${it.steps.map(x => `<li>${esc(x)}</li>`).join('')}</ol>${it.list ? `<div class="bs"><b>${esc(it.listLabel)}</b><ul>${it.list.map(l => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.text)}</a> (${esc(l.meta)})</li>`).join('')}</ul></div>` : ''}${it.snippet ? `<div class="bs"><b>${esc(it.snippetLabel)}</b></div><pre class="snip">${esc(it.snippet)}</pre>` : ''}</td><td class="pw">${esc(it.owner)}<div class="dt">난이도 ${esc(it.effortLabel)}</div></td></tr>`).join('')}</tbody></table></section>` : '';
   let methodBlock = '';
   if (M && B) {
     const all = Object.values(a.engines).flatMap(e => e.checks);
@@ -112,6 +119,10 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;b
 .note{background:#f1f5f9;border-left:3px solid #64748b;border-radius:8px;padding:10px 12px;font-size:13px;color:#334155;margin:10px 0}.note.warn{background:#fffbeb;border-left-color:#d97706;color:#78350f}
 .formula{margin:14px 0 0;padding:10px 12px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px;font-size:13px;flex-basis:100%}
 .bz{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:5px;vertical-align:middle}.bz.official{background:#dcfce7;color:#166534}.bz.practice{background:#e0e7ff;color:#3730a3}.bz.research{background:#cffafe;color:#155e75}.bz.heuristic{background:#fef3c7;color:#92400e}.bz.proposed{background:#f3e8ff;color:#6b21a8}
+.wh{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;white-space:nowrap}.wh.now{background:#fee2e2;color:#991b1b}.wh.short{background:#fef3c7;color:#92400e}.wh.mid{background:#e0e7ff;color:#3730a3}
+.plan td.pw{width:118px}.steps{margin:6px 0 2px;padding-left:20px;font-size:13px}.steps li{margin:2px 0}
+pre.snip{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all;margin:4px 0 0;font-family:ui-monospace,Consolas,monospace}
+.bs ul{margin:2px 0 0;padding-left:18px}
 .bs{font-size:12px;color:#64748b;margin-top:4px}.pt{white-space:nowrap;width:84px;font-variant-numeric:tabular-nums}
 footer{text-align:center;color:var(--mut);font-size:12px;margin-top:40px}.meta{color:var(--mut);font-size:13px}
 .toolbar{position:sticky;top:0;z-index:10;background:#111827;color:#e5e7eb;padding:10px 16px;display:flex;gap:12px;align-items:center;justify-content:flex-end;flex-wrap:wrap;font-size:13px}
@@ -158,6 +169,7 @@ ${channelBlock}
 <h2>On-site 페이지</h2><section class="card"><table><thead><tr><th>페이지</th><th>점수</th><th>단어</th><th>스키마</th><th>이슈</th></tr></thead><tbody>${a.pages.map(p => `<tr><td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title || p.url)}</a><div class="dt">${esc(p.url)}</div></td><td>${p.score}</td><td>${p.words}</td><td>${esc(p.schema.join(', ') || '-')}</td><td>${esc(p.issues.join(', ') || '-')}</td></tr>`).join('')}</tbody></table></section>
 ${methodBlock}
 <h2>상세 진단 항목</h2>${engineBlock('geo', a.engines.geo)}${engineBlock('seo', a.engines.seo)}${engineBlock('naver', a.engines.naver)}${engineBlock('aeo', a.engines.aeo)}
+${planBlock}
 <footer>Weplatform AI 검색 최적화 플랫폼 · 본 리포트는 자동 진단 결과입니다${opts.shared ? ' (공유 링크 열람)' : ''} · 진단일 ${esc(String(s.audit.createdAt).slice(0, 10))}</footer>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){window.print()},500)})</script>' : ''}
 </div></body></html>`;
