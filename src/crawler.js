@@ -2,6 +2,7 @@
 // 주의: JavaScript는 실행하지 않는다(서버가 내려준 HTML만 분석). 진단 목적상 robots.txt의 크롤링 제한은 따르지 않는다.
 const cheerio = require('cheerio');
 const { CRAWL_MAX_PAGES, CRAWL_TIMEOUT_MS, USER_AGENT } = require('./config');
+const platforms = require('./platforms');
 
 const AI_BOTS = ['GPTBot', 'ChatGPT-User', 'OAI-SearchBot', 'ClaudeBot', 'anthropic-ai', 'Claude-Web', 'PerplexityBot', 'Google-Extended', 'CCBot', 'Bytespider', 'Applebot-Extended', 'Amazonbot', 'cohere-ai', 'Meta-ExternalAgent'];
 const SEARCH_BOTS = ['Googlebot', 'Yeti', 'Bingbot', 'Daum'];
@@ -155,6 +156,9 @@ function parsePage(url, html, meta = {}) {
     jsonldTypes: jsonld.map(j => j['@type']).flat().filter(Boolean),
     images: { total: images.length, missingAlt: images.filter(i => !i.alt).length, samples: images.filter(i => !i.alt).slice(0, 5).map(i => i.src) },
     links: { internal: internal.length, external: external.length, internalUrls: internal },
+    // SNS·채널 프로필로 가는 링크와 JSON-LD sameAs (채널 연결 점검용)
+    socialLinks: [...new Map(external.map(u => platforms.detect(u)).filter(Boolean).map(d => [d.key, d])).values()],
+    sameAs: jsonld.flatMap(j => (j && j.sameAs ? (Array.isArray(j.sameAs) ? j.sameAs : [j.sameAs]) : [])).filter(x => typeof x === 'string'),
     text: { chars: text.length, words: words.length, sample: text.slice(0, 1500), full: text.slice(0, 20000) },
     html: { bytes: Buffer.byteLength(html), textRatio: html.length ? +(text.length / html.length).toFixed(3) : 0 },
     structure: {
@@ -254,7 +258,14 @@ async function crawlSite(startUrl, opts = {}) {
     return { status, detail };
   };
   const ai = evalBots(AI_BOTS); const sb = evalBots(SEARCH_BOTS);
+
+  // 4) 사이트에 걸린 SNS·채널 링크 집계 (몇 개 페이지에서 발견됐는지 포함)
+  const socialMap = new Map();
+  for (const p of pages) for (const d of p.socialLinks || []) { const cur = socialMap.get(d.key) || { ...d, pages: 0 }; cur.pages++; socialMap.set(d.key, cur); }
+  const sameAs = [...new Set(pages.flatMap(p => p.sameAs || []))];
+  const social = { links: [...socialMap.values()].sort((x, y) => y.pages - x.pages), sameAs, sameAsChannels: [...new Map(sameAs.map(u => platforms.detect(u)).filter(Boolean).map(d => [d.key, d])).values()], pagesChecked: pages.length };
   return {
+    social,
     root, origin, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started,
     crawler: { userAgent: USER_AGENT, maxPages, jsRendered: false, respectsRobots: false },
     https: origin.startsWith('https://'),

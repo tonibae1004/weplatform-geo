@@ -48,7 +48,7 @@ function snapshotFor(site) {
   const adv = db.get('advertisers', site.advertiserId);
   return {
     site: { url: site.url, name: site.name, brand: site.brand, keywords: site.keywords, competitors: site.competitors, advertiser: adv ? adv.name : '' },
-    audit: { createdAt: audit.createdAt, result: audit.result }, visibility: run('visibility'), offsite: run('offsite'), strategy: run('strategy')
+    audit: { createdAt: audit.createdAt, result: audit.result }, visibility: run('visibility'), offsite: run('offsite'), strategy: run('strategy'), channels: run('channels'), ga4: run('ga4')
   };
 }
 
@@ -61,6 +61,21 @@ function buildHtml(r, opts = {}) {
   const offOk = off && off.scanned != null && !off.needsBrand;
   const M = sum.methodology; const B = sum.breakdown;
   const formula = B ? `<p class="formula"><b>산정식</b> 종합 ${sum.overall}점 = ${B.map(x => `${esc(x.name)} ${x.score}×${x.weight.toFixed(2)}`).join(' + ')} (반올림) · 영역 점수 = 항목 득점 합 ÷ 배점 합 × 100 · 항목 득점 = 배점 × (양호 1.0, 주의 0.5, 개선 0)</p>` : '';
+  // 채널·유입 분석 섹션
+  const ch = s.channels; const ga = s.ga4;
+  const num = (v) => (v == null ? '-' : Number(v).toLocaleString('ko-KR'));
+  const yn = (v) => (v === null || v === undefined ? '<span class="st off">확인 불가</span>' : v ? '<span class="st pass">있음</span>' : '<span class="st fail">없음</span>');
+  const stLabel = { collected: ['pass', '수집됨'], partial: ['warn', '일부 수집'], unavailable: ['off', '수집 불가'], error: ['fail', '오류'] };
+  let channelBlock = '';
+  if (ch && ch.registered) {
+    channelBlock = `<h2>채널·유입 경로 분석</h2><section class="card">
+<p class="note">${esc(ch.method.note)}</p>
+<div class="kpi"><div><b>${ch.registered}</b><span>등록 채널</span></div><div><b>${ch.counts.collected + ch.counts.partial}</b><span>공개 데이터를 수집한 채널</span></div><div><b>${ch.score == null ? '-' : ch.score}</b><span>채널 연결 점수 (${ch.earned}/${ch.max}, 종합 점수와 별개)</span></div>${ga ? `<div><b>${num(ga.totalSessions)}</b><span>GA4 세션 (최근 ${ga.days}일)</span></div>` : ''}</div>
+<table style="margin-top:12px"><thead><tr><th>채널</th><th>수집 상태</th><th>규모</th><th>최근 활동</th><th>사이트→채널</th><th>채널→사이트</th></tr></thead><tbody>${ch.channels.map(c => `<tr><td><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.label)}</a><div class="dt">${esc(c.name || c.handle)}</div></td><td><span class="st ${(stLabel[c.status] || stLabel.error)[0]}">${(stLabel[c.status] || stLabel.error)[1]}</span>${c.statusNote ? `<div class="dt">${esc(c.statusNote)}</div>` : ''}</td><td>${esc(c.metrics.followersText || '-')}${c.metrics.avgViews != null ? `<div class="dt">최근 ${c.metrics.recentCount}개 평균 조회 ${num(c.metrics.avgViews)}</div>` : ''}</td><td>${c.metrics.lastPublished ? `${esc(String(c.metrics.lastPublished).slice(0, 10))}<div class="dt">최근 30일 ${c.metrics.posts30d}건</div>` : '-'}</td><td>${yn(c.linkedFromSite)}</td><td>${yn(c.linksToSite)}</td></tr>`).join('')}</tbody></table>
+${ch.checks.length ? `<h3 style="margin-top:18px">유입 경로 점검</h3><table class="checks"><thead><tr><th>판정</th><th>항목 · 측정 결과 · 산정 근거</th><th>득점/배점</th></tr></thead><tbody>${ch.checks.map(c => `<tr><td class="stc">${c.status === 'na' ? '<span class="st off">제외</span>' : statusIcon(c.status)}</td><td><div class="lbl">${esc(c.label)} <span class="bz ${esc(c.basis)}">${esc(c.basisLabel)}</span></div><div class="dt">${esc(c.detail)}</div>${c.status !== 'pass' && c.status !== 'na' && c.fix ? `<div class="fx">조치: ${esc(c.fix)}</div>` : ''}${c.rule ? `<div class="bs"><b>판정 기준</b> ${esc(c.rule)} · <b>데이터</b> ${esc(c.src)}</div>` : ''}</td><td class="pt">${c.status === 'na' ? '-' : `${c.earned} / ${c.max}`}</td></tr>`).join('')}</tbody></table><p class="meta">${esc(ch.method.scoreNote)}</p>` : ''}
+${ga ? `<h3 style="margin-top:18px">실제 유입 (GA4, 최근 ${ga.days}일)</h3><p class="note">${esc(ga.note)}</p><table><thead><tr><th>채널 그룹</th><th>세션</th><th>비중</th><th>사용자</th><th>참여 세션</th></tr></thead><tbody>${ga.groups.map(g => `<tr><td>${esc(g.channelGroup)}</td><td>${num(g.sessions)}</td><td>${ga.totalSessions ? Math.round(g.sessions / ga.totalSessions * 100) : 0}%</td><td>${num(g.totalUsers)}</td><td>${num(g.engagedSessions)}</td></tr>`).join('')}</tbody></table>` : '<p class="meta" style="margin-top:12px">실제 유입량(세션 수)은 GA4를 연동하지 않아 이 리포트에 포함되지 않았습니다.</p>'}
+<ul class="meta" style="margin-top:10px">${ch.method.limits.map(x => `<li>${esc(x)}</li>`).join('')}</ul></section>`;
+  }
   let methodBlock = '';
   if (M && B) {
     const all = Object.values(a.engines).flatMap(e => e.checks);
@@ -88,7 +103,7 @@ header{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;padding:36p
 .overall{display:flex;align-items:center;gap:22px;flex-wrap:wrap}.overall .big{font-size:56px;font-weight:800;line-height:1}.overall .grade{font-size:22px;color:var(--acc);font-weight:700}
 h2{font-size:20px;margin:30px 0 8px}h3{font-size:17px;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center}.score{font-size:14px;background:#eef2ff;color:var(--acc);padding:3px 10px;border-radius:999px}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;border-top:1px solid var(--line);vertical-align:top;text-align:left}th{background:#f9fafb}
-.checks td.stc{width:64px}.st{display:inline-block;font-size:12px;padding:2px 8px;border-radius:6px;font-weight:600}.st.pass{background:#dcfce7;color:#166534}.st.warn{background:#fef3c7;color:#92400e}.st.fail{background:#fee2e2;color:#991b1b}
+.checks td.stc{width:64px}.st{display:inline-block;font-size:12px;padding:2px 8px;border-radius:6px;font-weight:600}.st.pass{background:#dcfce7;color:#166534}.st.warn{background:#fef3c7;color:#92400e}.st.fail{background:#fee2e2;color:#991b1b}.st.off{background:#f3f4f6;color:#6b7280}
 .lbl{font-weight:600}.dt{color:var(--mut);font-size:13px}.fx{font-size:13px;color:#3730a3;margin-top:3px}
 .pri li{margin:8px 0}.pri .tag{font-size:11px;background:#eef2ff;color:var(--acc);padding:1px 6px;border-radius:4px;margin-right:6px}
 .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.kpi div{background:#f9fafb;border-radius:10px;padding:14px}.kpi b{display:block;font-size:26px}.kpi span{color:var(--mut);font-size:13px}
@@ -139,6 +154,7 @@ ${vis.topCompetitors && vis.topCompetitors.length ? `<p class="meta" style="marg
 ${a.gaps.generic.length ? `<ul style="margin-top:12px">${a.gaps.generic.map(g => `<li><b>${esc(g.topic)}</b> — ${esc(g.why)}</li>`).join('')}</ul>` : ''}</section>
 ${offOk ? `<h2>Off-site 노출 (검색 결과 표본)</h2><section class="card"><p class="note">${esc(off.note)} 출처: ${off.sources.map(esc).join(', ')}. 검색어: ${off.queries.map(esc).join(', ')}.</p><p class="meta">확인한 외부 검색 결과 ${off.scanned}건 중 제목·요약에 브랜드명이 있는 페이지 ${off.total}건 · 채널: ${off.byPlatform.map(p => esc(p.platform) + ' ' + p.count).join(', ') || '없음'}${off.notFoundChannels.length ? ' · 검색 결과 1페이지에서 발견되지 않은 채널: ' + off.notFoundChannels.map(esc).join(', ') : ''}</p>
 <table><thead><tr><th>채널</th><th>페이지</th></tr></thead><tbody>${off.mentions.slice(0, 15).map(m => `<tr><td>${esc(m.platform)}</td><td><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a><div class="dt">${esc(m.snippet)}</div></td></tr>`).join('')}</tbody></table></section>` : ''}
+${channelBlock}
 <h2>On-site 페이지</h2><section class="card"><table><thead><tr><th>페이지</th><th>점수</th><th>단어</th><th>스키마</th><th>이슈</th></tr></thead><tbody>${a.pages.map(p => `<tr><td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title || p.url)}</a><div class="dt">${esc(p.url)}</div></td><td>${p.score}</td><td>${p.words}</td><td>${esc(p.schema.join(', ') || '-')}</td><td>${esc(p.issues.join(', ') || '-')}</td></tr>`).join('')}</tbody></table></section>
 ${methodBlock}
 <h2>상세 진단 항목</h2>${engineBlock('geo', a.engines.geo)}${engineBlock('seo', a.engines.seo)}${engineBlock('naver', a.engines.naver)}${engineBlock('aeo', a.engines.aeo)}
@@ -169,4 +185,5 @@ router.get('/print/:siteId', (req, res) => {
   res.send(buildHtml({ title: `${site.brand || site.name} AI 검색 최적화 진단 보고서`, snapshot }, { autoPrint: req.query.auto !== '0' }));
 });
 
+router.snapshotFor = snapshotFor;
 module.exports = router;

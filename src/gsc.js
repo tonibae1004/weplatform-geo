@@ -2,7 +2,8 @@
 const config = require('./config');
 const db = require('./db');
 
-const SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly';
+// Search Console(검색 유입) + Google Analytics 4(전체 유입) 읽기 전용 권한
+const SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly';
 
 function creds() {
   return {
@@ -32,7 +33,7 @@ async function exchangeCode(baseUrl, code) {
 
 async function accessToken() {
   const tok = db.setting('gscToken');
-  if (!tok) throw new Error('구글 서치 콘솔이 연결되어 있지 않습니다.');
+  if (!tok) throw new Error('Google 계정이 연결되어 있지 않습니다. 연동 관리에서 계정을 연결하세요.');
   if (tok.expiresAt && Date.now() < tok.expiresAt - 60000) return tok.access_token;
   const c = creds();
   const res = await fetch('https://oauth2.googleapis.com/token', {
@@ -65,4 +66,4 @@ async function performance(siteUrl, days = 28, dimension = 'query') {
   return (j.rows || []).map(r => ({ key: r.keys[0], clicks: r.clicks, impressions: r.impressions, ctr: +(r.ctr * 100).toFixed(1), position: +r.position.toFixed(1) }));
 }
 
-module.exports = { configured, authUrl, exchangeCode, sites, performance, connected: () => !!db.setting('gscToken') };
+module.exports = { configured, authUrl, exchangeCode, accessToken, sites, performance, connected: () => !!db.setting('gscToken') };

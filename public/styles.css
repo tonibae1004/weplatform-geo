@@ -68,3 +68,9 @@ h4.mh{margin:22px 0 8px;font-size:15px}
 .st{white-space:nowrap}td{overflow-wrap:anywhere}
 .basis-cell{margin-top:6px;padding:6px 8px;background:#f8fafc;border-radius:6px;color:#475569}
 .checks td.stc{width:52px}
+.ch-toggle{margin-top:10px}.ch-toggle a{color:#fff;font-size:13px;text-decoration:underline;opacity:.95}
+.ch-fields{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:10px}
+.ch-fields label{color:#fff;margin:0;font-size:12px}.ch-fields .wide{grid-column:1/-1}.ch-fields .small{opacity:.9}
+@media(max-width:1000px){.ch-fields{grid-template-columns:repeat(2,1fr)}}@media(max-width:560px){.ch-fields{grid-template-columns:1fr}}
+a.chip{text-decoration:none}a.chip:hover{background:#e0e7ff}
+.tscroll{overflow-x:auto}.wide-t{min-width:760px}.wide-t td{overflow-wrap:break-word}.wide-t td:first-child{min-width:110px}
