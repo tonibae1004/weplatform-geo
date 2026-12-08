@@ -6,7 +6,7 @@ const jobs = require('../jobs');
 const ai = require('../ai');
 const gsc = require('../gsc');
 const config = require('../config');
-const { crawlSite, normalizeUrl } = require('../crawler');
+const { crawlSite, normalizeUrl, storePlatform } = require('../crawler');
 const { runAudit } = require('../engines');
 const analysis = require('../services/analysis');
 const tracking = require('../services/tracking');
@@ -76,7 +76,10 @@ function siteView(s) {
   const audits = db.find('audits', a => a.siteId === s.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const last = audits[0];
   const adv = db.get('advertisers', s.advertiserId);
-  return { ...s, advertiserName: adv ? adv.name : '', auditCount: audits.length, lastAudit: last ? { id: last.id, createdAt: last.createdAt, summary: last.result.summary } : null };
+  const plat = storePlatform(s.url);
+  return { ...s, advertiserName: adv ? adv.name : '', auditCount: audits.length, lastAudit: last ? { id: last.id, createdAt: last.createdAt, summary: last.result.summary } : null,
+    // 대표 URL이 스토어 플랫폼이면 사이트 진단이 불가능하므로 화면에 안내한다 (채널·Off-site·가시성 분석은 사용 가능)
+    urlNotice: plat ? `대표 URL이 ${plat} 주소입니다. ${plat}는 자동 수집을 차단하고 페이지 구조도 플랫폼 공통 템플릿이라 사이트 진단을 할 수 없습니다. 프로젝트 설정에서 대표 URL을 브랜드 공식 웹사이트로 바꾸고, 스토어 주소는 "기타 채널"에 등록하세요. 공식 웹사이트가 없다면 채널·유입, Off-site, 브랜드 가시성 분석은 그대로 사용할 수 있습니다.` : '' };
 }
 router.get('/sites', (req, res) => {
   let list = db.all('sites');

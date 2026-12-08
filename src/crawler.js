@@ -173,7 +173,34 @@ function parsePage(url, html, meta = {}) {
   };
 }
 
-const LOC_RE = /<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)\s*(?:\]\]>)?\s*<\/loc>/gi;
+// 자동 수집을 막는 것이 확인된 스토어 플랫폼 (브랜드가 페이지 구조를 수정할 수 없는 곳)
+const STORE_HOSTS = [
+  [/(^|\.)brand\.naver\.com$/i, '네이버 브랜드스토어'],
+  [/(^|\.)smartstore\.naver\.com$/i, '네이버 스마트스토어'],
+  [/(^|\.)shopping\.naver\.com$/i, '네이버 쇼핑']
+];
+function storePlatform(url) {
+  let host = ''; try { host = new URL(url).hostname; } catch (e) { return ''; }
+  const hit = STORE_HOSTS.find(([re]) => re.test(host));
+  return hit ? hit[1] : '';
+}
+// 접속 실패 사유를 사람이 이해할 수 있는 문장으로 바꾼다
+function failureReason(e) {
+  const s = e.status || 0; const err = String(e.error || '');
+  if (s === 429) return '사이트가 자동 수집 요청을 차단했습니다 (HTTP 429: 요청 과다·봇 차단).';
+  if (s === 403) return '사이트가 자동 수집 요청을 거부했습니다 (HTTP 403).';
+  if (s === 401) return '로그인이 필요한 페이지입니다 (HTTP 401).';
+  if (s === 404) return '페이지를 찾을 수 없습니다 (HTTP 404). 주소를 확인하세요.';
+  if (s >= 500) return `사이트 서버에서 오류가 발생했습니다 (HTTP ${s}). 잠시 후 다시 시도하세요.`;
+  if (err === 'timeout') return `응답 시간이 초과되었습니다 (${Math.round(CRAWL_TIMEOUT_MS / 1000)}초).`;
+  if (/ENOTFOUND|EAI_AGAIN/.test(err)) return '도메인을 찾을 수 없습니다. 주소의 철자를 확인하세요.';
+  if (/ECONNREFUSED|ECONNRESET|UND_ERR/.test(err)) return '사이트 서버에 연결할 수 없습니다.';
+  if (/CERT|SSL|TLS/i.test(err)) return '사이트의 보안 인증서(SSL)에 문제가 있어 연결할 수 없습니다.';
+  if (s >= 200 && s < 300) return `${err || 'HTML 페이지가 아닙니다.'}`;
+  return `접속할 수 없습니다 (${err || 'HTTP ' + s}).`;
+}
+
+const LOC_RE =/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)\s*(?:\]\]>)?\s*<\/loc>/gi;
 const locs = (xml) => [...xml.matchAll(LOC_RE)].map(m => m[1].replace(/&amp;/g, '&'));
 
 // 사이트맵: urlset이면 URL 수, sitemapindex면 하위 사이트맵 수와 (최대 3개 하위 파일의) URL 수를 구분해 기록한다.
@@ -231,7 +258,7 @@ async function crawlSite(startUrl, opts = {}) {
     const batch = queue.splice(0, Math.min(4, maxPages - pages.length));
     const results = await Promise.all(batch.map(async u => ({ u, r: await fetchText(u, { maxBytes: 1500000 }) })));
     for (const { u, r } of results) {
-      if (!r.ok || !/html/i.test(r.contentType)) { errors.push({ url: u, status: r.status, error: r.error || r.contentType }); continue; }
+      if (!r.ok || !/html/i.test(r.contentType)) { errors.push({ url: u, status: r.status, error: r.error || (r.ok ? `HTML이 아닌 응답 (${r.contentType || '형식 없음'})` : `HTTP ${r.status}`), contentType: r.contentType }); continue; }
       const page = parsePage(r.url || u, r.body, { finalUrl: r.url, status: r.status, ms: r.ms });
       page.headers = { server: r.headers.server || '', cacheControl: r.headers['cache-control'] || '', contentEncoding: r.headers['content-encoding'] || '', xRobotsTag: r.headers['x-robots-tag'] || '' };
       pages.push(page);
@@ -243,7 +270,15 @@ async function crawlSite(startUrl, opts = {}) {
   }
   if (!pages.length) {
     const first = errors[0] || {};
-    throw new Error(`사이트에 접속할 수 없습니다 (${first.error || 'HTTP ' + first.status}).`);
+    const reason = failureReason(first);
+    const plat = storePlatform(root);
+    if (plat) {
+      // 스토어 플랫폼: 자동 수집이 막혀 있고 페이지 구조도 플랫폼 공통 템플릿이라 진단 대상이 아니다. robots.txt의 AI 봇 차단 여부는 사실로 함께 알린다.
+      const aiBlocked = robots ? AI_BOTS.filter(b => robots.evaluate(b, ['/']).status === 'blocked') : [];
+      throw new Error(`${plat} 페이지는 진단할 수 없습니다. ${reason} 스토어 페이지는 플랫폼이 자동 수집을 막고 있고, HTML·메타·구조화 데이터도 플랫폼 공통 템플릿이라 브랜드가 직접 수정할 수 없습니다. 브랜드 공식 웹사이트 주소로 진단하고, 이 스토어 주소는 프로젝트 설정의 "기타 채널"에 등록해 유입 경로 점검에 활용하세요.${aiBlocked.length ? ` 참고로 ${plat}의 robots.txt는 ${aiBlocked.slice(0, 4).join('·')} 등 AI 크롤러 ${aiBlocked.length}종을 차단하고 있어, 스토어에만 있는 상품 정보는 생성형 AI 검색이 직접 읽을 수 없습니다.` : ''}`);
+    }
+    const blocked = first.status === 403 || first.status === 429;
+    throw new Error(`사이트를 진단할 수 없습니다. ${reason}${blocked ? ' 사이트 운영자라면 방화벽·CDN(예: Cloudflare) 설정에서 진단 봇(User-Agent에 WeplatformGEOBot 포함)을 허용한 뒤 다시 시도하세요.' : ''}`);
   }
   pages.forEach(p => { delete p.links.internalUrls; });
 
@@ -278,4 +313,4 @@ async function crawlSite(startUrl, opts = {}) {
   };
 }
 
-module.exports = { crawlSite, fetchText, parsePage, parseRobots, normalizeUrl, AI_BOTS, SEARCH_BOTS };
+module.exports = { crawlSite, fetchText, parsePage, parseRobots, normalizeUrl, storePlatform, failureReason, AI_BOTS, SEARCH_BOTS };

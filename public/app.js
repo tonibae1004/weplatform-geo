@@ -30,6 +30,8 @@
       await new Promise(r => setTimeout(r, 1500));
     }
   }
+  // 실패 사유를 사라지지 않는 안내 상자로 보여준다 (토스트는 몇 초 뒤 사라져 긴 사유를 읽기 어렵다)
+  function showFail(el, title, msg) { el.innerHTML = `<div class="note warn" style="margin-top:10px"><b>${esc(title)}</b> ${esc(msg)}</div>`; toast(title, true); }
   function progressBox(el, text) { el.innerHTML = `<div class="progress"><div class="spinner"></div><span>${esc(text)}</span></div>`; return (t) => { const s = el.querySelector('span'); if (s) s.textContent = t; }; }
   function scorePill(s) { return `<span class="score-pill ${s >= 75 ? 'good' : s >= 50 ? 'mid' : 'low'}">${s}</span>`; }
   function ring(score, label) {
@@ -138,11 +140,11 @@
         const rej = [...(r.rejectedChannels || []), ...(r.rejectedCompetitors || [])];
         toast(rej.length ? `진단 완료. 인식하지 못한 입력: ${rej.join(', ')}` : '진단이 완료되었습니다.', rej.length > 0);
         location.hash = '#/analysis';
-      } catch (err) { box.innerHTML = ''; toast(err.message, true); }
+      } catch (err) { showFail(box, '진단 실패', err.message); }
     };
     $$('[data-audit]', view).forEach(b => b.onclick = async () => {
       b.disabled = true; b.textContent = '진단 중...';
-      try { const r = await api(`/sites/${b.dataset.audit}/audit`, { method: 'POST' }); await waitJob(r.jobId); toast('재진단 완료'); viewDashboard(view); } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = '재진단'; }
+      try { const r = await api(`/sites/${b.dataset.audit}/audit`, { method: 'POST' }); await waitJob(r.jobId); toast('재진단 완료'); viewDashboard(view); } catch (err) { b.disabled = false; b.textContent = '재진단'; modal(`<h3>진단 실패</h3><p>${esc(err.message)}</p><div class="row"><button class="btn" id="mc">닫기</button></div>`); $('#mc').onclick = closeModal; }
     });
     $$('[data-open]', view).forEach(a => a.onclick = () => { state.siteId = a.dataset.open; localStorage.setItem('siteId', a.dataset.open); });
   }
@@ -234,11 +236,11 @@
     const F = d.fragments || {};
     view.innerHTML = `
       <div class="card"><div class="row"><div><b style="font-size:16px">${esc(s.name)}</b> <span class="mut">${esc(s.url)}</span><div class="small mut">${a ? '최근 진단 ' + fmtDate(a.createdAt) + ' · 페이지 ' + r.summary.pagesCrawled + '개' : '아직 진단하지 않았습니다.'}</div></div>
-        <button class="btn primary fixed" id="audit">${a ? '재진단' : '사이트 진단 실행'}</button><button class="btn fixed" id="share" ${a ? '' : 'disabled'}>광고주 공유 링크 생성</button><button class="btn fixed" id="pdf" ${a ? '' : 'disabled'} title="진단·분석 결과 전체를 A4 리포트로 열어 PDF로 저장합니다">PDF 출력</button></div><div id="aprog"></div>
+        <button class="btn primary fixed" id="audit">${a ? '재진단' : '사이트 진단 실행'}</button><button class="btn fixed" id="share" ${a ? '' : 'disabled'}>광고주 공유 링크 생성</button><button class="btn fixed" id="pdf" ${a ? '' : 'disabled'} title="진단·분석 결과 전체를 A4 리포트로 열어 PDF로 저장합니다">PDF 출력</button></div>${s.urlNotice ? `<div class="note warn" style="margin-top:10px"><b>사이트 진단 불가 주소</b> ${esc(s.urlNotice)} <a href="#/settings">프로젝트 설정으로 이동</a></div>` : ''}<div id="aprog"></div>
         ${a ? `<div class="row" style="margin-top:16px;align-items:stretch"><div class="kpi" style="flex:0 0 160px;text-align:center"><b style="font-size:40px">${r.summary.overall}</b><span>종합 점수 · 등급 ${r.summary.grade}</span></div><div class="card" style="margin:0;flex:1"><div class="rings">${ring(r.summary.scores.seo, 'SEO')}${ring(r.summary.scores.geo, 'GEO (AI 검색)')}${ring(r.summary.scores.naver, '네이버')}${ring(r.summary.scores.aeo, 'AEO')}</div></div></div>${formulaLine(r, F.gradeLine)}` : ''}</div>
       <div id="reports"></div>
       <div class="card"><div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${analysisTab === k ? 'active' : ''}">${l}</button>`).join('')}</div><div id="tab-body"></div></div>`;
-    $('#audit').onclick = async () => { const upd = progressBox($('#aprog'), '크롤링 시작...'); try { const j = await api(`/sites/${s.id}/audit`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('진단 완료'); viewAnalysis(view); } catch (e) { $('#aprog').innerHTML = ''; toast(e.message, true); } };
+    $('#audit').onclick = async () => { const upd = progressBox($('#aprog'), '크롤링 시작...'); try { const j = await api(`/sites/${s.id}/audit`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('진단 완료'); viewAnalysis(view); } catch (e) { showFail($('#aprog'), '진단 실패', e.message); } };
     $('#pdf').onclick = () => { window.open('/print/' + s.id, '_blank'); toast('새 탭의 인쇄 창에서 "PDF로 저장"을 선택하세요.'); };
     $('#share').onclick = async () => { try { const j = await api(`/sites/${s.id}/report`, { method: 'POST' }); modal(`<h3>공유 링크가 생성되었습니다</h3><p class="mut small">진단 결과·전략 보고서·가시성 분석의 현재 스냅샷이 담깁니다. 링크를 아는 누구나 로그인 없이 열람할 수 있습니다.</p><div class="row"><input type="text" value="${esc(j.item.url)}" readonly id="share-url"><button class="btn primary fixed" id="cp">복사</button><a class="btn fixed" target="_blank" href="${esc(j.item.url)}">열기</a></div>`); $('#cp').onclick = () => copyText(j.item.url); renderReports(); } catch (e) { toast(e.message, true); } };
     async function renderReports() {
@@ -251,7 +253,7 @@
     $$('[data-tab]', view).forEach(b => b.onclick = () => { analysisTab = b.dataset.tab; $$('[data-tab]', view).forEach(x => x.classList.toggle('active', x === b)); renderTab(); });
     const body = $('#tab-body');
     const runBtn = (path, label, key) => `<button class="btn primary" data-run="${path}" data-key="${key}">${label}</button>`;
-    async function runJob(path, label) { const upd = progressBox($('#aprog'), label); try { const j = await api(`/sites/${s.id}/analysis/${path}`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('완료'); viewAnalysis(view); } catch (e) { $('#aprog').innerHTML = ''; toast(e.message, true); } }
+    async function runJob(path, label) { const upd = progressBox($('#aprog'), label); try { const j = await api(`/sites/${s.id}/analysis/${path}`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('완료'); viewAnalysis(view); } catch (e) { showFail($('#aprog'), '분석 실패', e.message); } }
     function renderTab() {
       if (!a && analysisTab !== 'visibility' && analysisTab !== 'offsite' && analysisTab !== 'channels') { body.innerHTML = '<div class="empty">먼저 사이트 진단을 실행하세요.</div>'; return; }
       if (analysisTab === 'compare') {
