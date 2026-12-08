@@ -15,6 +15,10 @@ const platforms = require('../platforms');
 const channels = require('../services/channels');
 const ga4 = require('../ga4');
 const actions = require('../services/actions');
+const compare = require('../services/compare');
+const proposals = require('../services/proposals');
+const render = require('../render');
+const { gradeInfo } = require('../engines/grade');
 const reportRouter = require('./report');
 
 const router = express.Router();
@@ -99,6 +103,9 @@ function channelsFrom(b) {
   return platforms.parseChannels(inputs);
 }
 const mergeChannels = (a, b) => [...new Map([...(a || []), ...(b || [])].map(c => [c.key, c])).values()];
+// 경쟁사 입력: "이름 URL" 또는 URL 또는 이름. URL이 있는 항목만 사이트 비교 대상이 된다 (최대 3곳).
+const hostKey = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
+const mergeCompetitorSites = (a, b) => [...new Map([...(a || []), ...(b || [])].map(c => [hostKey(c.url), c])).values()].slice(0, compare.MAX_COMPETITORS);
 
 router.post('/sites', (req, res) => {
   const b = req.body || {};
@@ -106,11 +113,12 @@ router.post('/sites', (req, res) => {
   if (!url) return res.status(400).json({ ok: false, error: '올바른 URL을 입력하세요.' });
   const advertiserId = b.advertiserId || defaultAdvertiser().id;
   const ch = channelsFrom(b);
+  const cp = compare.parseCompetitors(b.competitors);
   const item = db.insert('sites', {
-    advertiserId, url, name: b.name || new URL(url).hostname, brand: b.brand || '', keywords: listify(b.keywords), competitors: listify(b.competitors),
+    advertiserId, url, name: b.name || new URL(url).hostname, brand: b.brand || '', keywords: listify(b.keywords), competitors: cp.names, competitorSites: cp.sites.slice(0, compare.MAX_COMPETITORS),
     urls: listify(b.urls), industry: b.industry || '', description: b.description || '', gscSiteUrl: b.gscSiteUrl || '', channels: ch.channels, ga4PropertyId: String(b.ga4PropertyId || '').replace(/\D/g, '')
   });
-  res.json({ ok: true, item: siteView(item), rejectedChannels: ch.rejected });
+  res.json({ ok: true, item: siteView(item), rejectedChannels: ch.rejected, rejectedCompetitors: cp.rejected });
 });
 // 채널 추가 (사이트에서 발견된 채널을 한 번에 등록할 때 사용)
 router.post('/sites/:id/channels', (req, res) => {
@@ -124,13 +132,14 @@ router.put('/sites/:id', (req, res) => {
   const patch = {};
   if (b.url) { const u = normalizeUrl(b.url); if (!u) return res.status(400).json({ ok: false, error: '올바른 URL' }); patch.url = u; }
   ['name', 'brand', 'industry', 'description', 'advertiserId', 'gscSiteUrl'].forEach(k => { if (b[k] !== undefined) patch[k] = b[k]; });
-  ['keywords', 'competitors', 'urls'].forEach(k => { if (b[k] !== undefined) patch[k] = listify(b[k]); });
-  let rejected = [];
+  ['keywords', 'urls'].forEach(k => { if (b[k] !== undefined) patch[k] = listify(b[k]); });
+  let rejected = []; let rejectedCompetitors = [];
+  if (b.competitors !== undefined) { const cp = compare.parseCompetitors(b.competitors); patch.competitors = cp.names; patch.competitorSites = cp.sites.slice(0, compare.MAX_COMPETITORS); rejectedCompetitors = cp.rejected; }
   if (hasChannelInput(b)) { const ch = channelsFrom(b); patch.channels = ch.channels; rejected = ch.rejected; }
   if (b.ga4PropertyId !== undefined) patch.ga4PropertyId = String(b.ga4PropertyId || '').replace(/\D/g, '');
   const item = db.update('sites', req.params.id, patch);
   if (!item) return res.status(404).json({ ok: false, error: 'not found' });
-  res.json({ ok: true, item: siteView(item), rejectedChannels: rejected });
+  res.json({ ok: true, item: siteView(item), rejectedChannels: rejected, rejectedCompetitors });
 });
 router.delete('/sites/:id', (req, res) => { removeSite(req.params.id); res.json({ ok: true }); });
 
@@ -153,9 +162,32 @@ function startAudit(site) {
         channelScore = ch.score;
       } catch (e) { console.error('channel analysis failed', e); }
     }
-    return { auditId: audit.id, summary: result.summary, channelScore };
+    // 경쟁사가 등록되어 있으면 같은 조건으로 진단해 비교한다. 실패해도 자사 진단 결과는 유지한다.
+    let compareRank = null;
+    if ((fresh.competitorSites || []).length) {
+      try {
+        const cmp = await compare.runComparison(fresh, result, crawl.social.links, progress);
+        db.insert('promptRuns', { siteId: site.id, kind: 'compare', result: cmp });
+        compareRank = cmp.ok ? cmp.rank : null;
+      } catch (e) { console.error('competitor comparison failed', e); }
+    }
+    return { auditId: audit.id, summary: result.summary, channelScore, compareRank };
   });
 }
+// 경쟁사 비교만 다시 실행 (자사는 최신 진단 결과를 쓴다)
+router.post('/sites/:id/analysis/compare', (req, res) => {
+  const site = db.get('sites', req.params.id); if (!site) return res.status(404).json({ ok: false, error: 'not found' });
+  if (!(site.competitorSites || []).length) return res.status(400).json({ ok: false, error: '비교할 경쟁사 사이트가 없습니다. 프로젝트 설정에서 경쟁사 이름과 URL을 입력하세요.' });
+  const audit = latestAudit(site.id);
+  if (!audit) return res.status(400).json({ ok: false, error: '먼저 사이트 진단을 실행하세요.' });
+  const job = jobs.start('compare', { siteId: site.id }, async (progress) => {
+    const social = audit.crawlMeta && audit.crawlMeta.social ? audit.crawlMeta.social.links : [];
+    const result = await compare.runComparison(site, audit.result, social, progress);
+    const row = db.insert('promptRuns', { siteId: site.id, kind: 'compare', result });
+    return { id: row.id, ok: result.ok };
+  });
+  res.json({ ok: true, jobId: job.id });
+});
 router.post('/sites/:id/audit', (req, res) => {
   const site = db.get('sites', req.params.id); if (!site) return res.status(404).json({ ok: false, error: 'not found' });
   const job = startAudit(site); res.json({ ok: true, jobId: job.id });
@@ -167,17 +199,19 @@ router.post('/quick-audit', (req, res) => {
   const host = new URL(url).hostname;
   const b = req.body || {};
   const ch = channelsFrom(b);
+  const cp = compare.parseCompetitors(b.competitors);
   let site = db.find('sites', s => { try { return new URL(s.url).hostname === host; } catch (e) { return false; } })[0];
-  if (!site) site = db.insert('sites', { advertiserId: defaultAdvertiser().id, url, name: host, brand: b.brand || '', keywords: listify(b.keywords), competitors: [], urls: [], channels: ch.channels });
+  if (!site) site = db.insert('sites', { advertiserId: defaultAdvertiser().id, url, name: host, brand: b.brand || '', keywords: listify(b.keywords), competitors: cp.names, competitorSites: cp.sites.slice(0, compare.MAX_COMPETITORS), urls: [], channels: ch.channels });
   else {
     // 이미 등록된 사이트면 새로 입력한 값만 반영한다 (빈 칸은 기존 값을 지우지 않는다).
     const patch = {};
     if (String(b.brand || '').trim()) patch.brand = String(b.brand).trim();
     if (listify(b.keywords).length) patch.keywords = [...new Set([...(site.keywords || []), ...listify(b.keywords)])];
     if (ch.channels.length) patch.channels = mergeChannels(site.channels, ch.channels);
+    if (cp.sites.length || cp.names.length) { patch.competitorSites = mergeCompetitorSites(site.competitorSites, cp.sites); patch.competitors = [...new Set([...(site.competitors || []), ...cp.names])]; }
     if (Object.keys(patch).length) site = db.update('sites', site.id, patch);
   }
-  const job = startAudit(site); res.json({ ok: true, jobId: job.id, siteId: site.id, channels: (site.channels || []).length, rejectedChannels: ch.rejected });
+  const job = startAudit(site); res.json({ ok: true, jobId: job.id, siteId: site.id, channels: (site.channels || []).length, competitors: (site.competitorSites || []).length, rejectedChannels: ch.rejected, rejectedCompetitors: cp.rejected });
 });
 router.get('/sites/:id/audits', (req, res) => {
   const list = db.find('audits', a => a.siteId === req.params.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -264,12 +298,24 @@ router.delete('/extractions/:id', (req, res) => { db.remove('extractions', req.p
 // ---------- 분석 ----------
 function latestAudit(siteId) { return db.find('audits', a => a.siteId === siteId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null; }
 function latestRun(siteId, kind) { return db.find('promptRuns', r => r.siteId === siteId && r.kind === kind).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null; }
+// 등급 근거·경쟁사 비교·보완 방안·운영 제안 HTML (공유 리포트와 같은 렌더러)
+function proposalData(site, audit) {
+  const r = (k) => (latestRun(site.id, k) || {}).result || null;
+  return { audit: audit ? audit.result : null, compare: r('compare'), offsite: r('offsite'), channels: r('channels'), visibility: r('visibility'), ga4: r('ga4'),
+    prompts: db.find('prompts', p => p.siteId === site.id && p.active !== false).map(p => p.text), gscConnected: gsc.connected() };
+}
+function fragmentsFor(site, audit) {
+  const d = proposalData(site, audit); const P = proposals.all(site, d);
+  return { grade: audit ? render.grade(gradeInfo(audit.result)) : '', compare: render.compare(d.compare, site), content: render.content(P.content), press: render.press(P.press), operation: render.operation(P.operation),
+    gradeLine: audit ? (() => { const g = gradeInfo(audit.result); return `${g.grade}(${g.label}) · ${g.band.min}~${g.band.max}점 구간${g.capped ? ` · 결격 항목으로 상한 ${g.grade} 적용` : ''}${g.next ? ` · ${g.next.grade}등급까지 ${g.next.need}점` : ''}`; })() : '' };
+}
 router.get('/sites/:id/analysis', (req, res) => {
   const site = db.get('sites', req.params.id); if (!site) return res.status(404).json({ ok: false, error: 'not found' });
   const audit = latestAudit(site.id);
   res.json({ ok: true, site: siteView(site), audit: audit ? { id: audit.id, createdAt: audit.createdAt, result: audit.result, crawlMeta: audit.crawlMeta } : null,
     visibility: latestRun(site.id, 'visibility'), offsite: latestRun(site.id, 'offsite'), strategy: latestRun(site.id, 'strategy'), aiAvailable: ai.available(),
     actionPlan: actions.plan(site, { audit: audit ? audit.result : null, channels: (latestRun(site.id, 'channels') || {}).result, ga4: (latestRun(site.id, 'ga4') || {}).result }),
+    compare: latestRun(site.id, 'compare'), fragments: fragmentsFor(site, audit),
     channels: latestRun(site.id, 'channels'), ga4: { googleConfigured: gsc.configured(), connected: gsc.connected(), propertyId: site.ga4PropertyId || '', last: latestRun(site.id, 'ga4') } });
 });
 // 채널·유입 경로 분석 (사이트 → 채널 링크는 최근 진단 때 수집한 페이지 기준)

@@ -39,11 +39,10 @@
   }
   const LEGACY_NOTE = '<div class="note warn">이 진단은 산정 근거 기능이 추가되기 전 버전으로 수행되어 항목별 득점·근거 정보가 없습니다. "재진단"을 실행하면 표시됩니다.</div>';
   // 종합 점수가 어떻게 계산됐는지 한 줄로 보여준다.
-  function formulaLine(r) {
+  function formulaLine(r, gradeLine) {
     const b = r.summary.breakdown; const m = r.summary.methodology;
     if (!b || !m) return LEGACY_NOTE;
-    const g = m.grades.find(x => x.grade === r.summary.grade);
-    return `<div class="formula"><b>산정식</b> 종합 ${r.summary.overall}점 = ${b.map(x => `${esc(x.name)} ${x.score}×${x.weight.toFixed(2)}`).join(' + ')} <span class="mut">(${b.map(x => x.contribution).join(' + ')}, 반올림)</span> · 등급 ${esc(r.summary.grade)}${g ? `는 ${g.min}~${g.max}점 구간` : ''} · 분석 페이지 ${m.crawl.pages}개 <a href="#" id="go-method">점수 산정 근거 보기</a></div>`;
+    return `<div class="formula"><b>산정식</b> 종합 ${r.summary.overall}점 = ${b.map(x => `${esc(x.name)} ${x.score}×${x.weight.toFixed(2)}`).join(' + ')} <span class="mut">(${b.map(x => x.contribution).join(' + ')}, 반올림)</span> · 분석 페이지 ${m.crawl.pages}개<br><b>등급</b> ${esc(gradeLine || r.summary.grade)} <a href="#" id="go-method">등급·점수 산정 근거 보기</a></div>`;
   }
   function sparkline(values, w = 140, h = 34) {
     if (!values || values.length < 2) return '';
@@ -103,14 +102,15 @@
     view.innerHTML = `
       <div class="hero"><h2>웹사이트 URL과 SNS 채널을 입력하면 검색·AI 노출과 채널 유입 경로를 한 번에 진단합니다</h2><p>SEO · GEO(AI 검색) · 네이버 · AEO 진단에 더해, Instagram·YouTube·TikTok·블로그 채널의 공개 데이터와 사이트 간 연결 상태를 점검합니다.</p>
         <form id="quick"><div class="row"><input type="text" name="url" placeholder="https://example.com" required><input type="text" name="brand" placeholder="브랜드명 (선택)" style="max-width:180px"><input type="text" name="keywords" placeholder="핵심 키워드, 쉼표 구분 (선택)" style="max-width:260px"><button class="btn primary" type="submit">진단 시작</button></div>
-          <div class="ch-toggle"><a href="#" id="ch-toggle">＋ SNS·채널 링크 추가 (Instagram, YouTube, TikTok, 네이버 블로그 등)</a></div>
+          <div class="ch-toggle"><a href="#" id="ch-toggle">＋ SNS 채널·경쟁사 입력 (Instagram, YouTube, TikTok, 네이버 블로그, 경쟁사 사이트)</a></div>
           <div id="ch-fields" class="ch-fields" hidden>
             <label>Instagram<input type="text" name="instagram" placeholder="@계정 또는 프로필 URL"></label>
             <label>YouTube<input type="text" name="youtube" placeholder="@핸들 또는 채널 URL"></label>
             <label>TikTok<input type="text" name="tiktok" placeholder="@계정 또는 프로필 URL"></label>
             <label>네이버 블로그<input type="text" name="naverblog" placeholder="블로그 ID 또는 URL"></label>
             <label class="wide">기타 채널 URL (Facebook, X, 카카오톡 채널, 스마트스토어 등, 쉼표로 구분)<input type="text" name="otherChannels" placeholder="https://pf.kakao.com/_abc, https://www.facebook.com/brand"></label>
-            <div class="wide small">채널을 입력하면 사이트 진단과 함께 채널 공개 데이터 수집, 사이트와 채널 간 유입 경로 점검을 실행합니다. Instagram·TikTok·Facebook·X는 플랫폼 정책상 팔로워 수 등을 자동 수집할 수 없어 링크 연결 여부만 점검합니다.</div>
+            <label class="wide">경쟁사 사이트 (최대 3곳, 쉼표로 구분. "이름 주소" 형식 권장)<input type="text" name="competitors" placeholder="경쟁브랜드A https://competitor-a.com, 경쟁브랜드B competitor-b.co.kr"></label>
+            <div class="wide small">채널을 입력하면 채널 공개 데이터 수집과 유입 경로 점검을, 경쟁사를 입력하면 같은 기준의 경쟁사 진단·비교를 함께 실행합니다(경쟁사 1곳당 약 5~20초 추가). Instagram·TikTok·Facebook·X는 플랫폼 정책상 팔로워 수 등을 자동 수집할 수 없어 링크 연결 여부만 점검합니다.</div>
           </div></form><div id="quick-progress"></div></div>
       <div class="grid g4">
         <div class="kpi"><b>${st.avgOverall || '-'}</b><span>평균 종합 점수</span><div class="sub">사이트 ${st.sites}개 · 진단 ${st.audits}회</div></div>
@@ -125,7 +125,7 @@
       <div class="card"><h3>최근 진단 사이트 <span class="sp"><a class="btn small" href="#/settings">사이트 관리</a></span></h3>
         ${d.sites.length ? `<table><thead><tr><th>사이트</th><th>광고주</th><th>종합</th><th>SEO</th><th>GEO</th><th>네이버</th><th>AEO</th><th>최근 진단</th><th></th></tr></thead><tbody>${d.sites.map(s => `<tr><td><b>${esc(s.name)}</b>${(s.channels || []).length ? ` <span class="chip">채널 ${s.channels.length}</span>` : ''}<div class="small mut">${esc(s.url)}</div></td><td>${esc(s.advertiserName)}</td>${s.lastAudit ? `<td>${scorePill(s.lastAudit.summary.overall)}</td><td>${s.lastAudit.summary.scores.seo}</td><td>${s.lastAudit.summary.scores.geo}</td><td>${s.lastAudit.summary.scores.naver}</td><td>${s.lastAudit.summary.scores.aeo}</td><td class="nowrap small">${fmtDate(s.lastAudit.createdAt)}</td>` : '<td colspan="6" class="mut">진단 전</td>'}<td class="nowrap"><button class="btn small" data-audit="${s.id}">재진단</button> <a class="btn small" href="#/analysis" data-open="${s.id}">분석</a></td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 진단한 사이트가 없습니다. 위에 URL을 입력해 시작하세요.</div>'}
       </div>`;
-    $('#ch-toggle').onclick = (e) => { e.preventDefault(); const f = $('#ch-fields'); f.hidden = !f.hidden; e.target.textContent = f.hidden ? '＋ SNS·채널 링크 추가 (Instagram, YouTube, TikTok, 네이버 블로그 등)' : '－ SNS·채널 입력 닫기'; };
+    $('#ch-toggle').onclick = (e) => { e.preventDefault(); const f = $('#ch-fields'); f.hidden = !f.hidden; e.target.textContent = f.hidden ? '＋ SNS 채널·경쟁사 입력 (Instagram, YouTube, TikTok, 네이버 블로그, 경쟁사 사이트)' : '－ SNS 채널·경쟁사 입력 닫기'; };
     $('#quick').onsubmit = async (e) => {
       e.preventDefault(); const fd = new FormData(e.target);
       const box = $('#quick-progress'); const upd = progressBox(box, '진단을 준비 중...');
@@ -134,8 +134,9 @@
         const r = await api('/quick-audit', { method: 'POST', body });
         state.siteId = r.siteId; localStorage.setItem('siteId', r.siteId);
         await waitJob(r.jobId, upd);
-        if (r.channels) analysisTab = 'channels';
-        toast(r.rejectedChannels && r.rejectedChannels.length ? `진단 완료. 채널로 인식하지 못한 입력: ${r.rejectedChannels.join(', ')}` : '진단이 완료되었습니다.', !!(r.rejectedChannels && r.rejectedChannels.length));
+        if (r.competitors) analysisTab = 'compare'; else if (r.channels) analysisTab = 'channels';
+        const rej = [...(r.rejectedChannels || []), ...(r.rejectedCompetitors || [])];
+        toast(rej.length ? `진단 완료. 인식하지 못한 입력: ${rej.join(', ')}` : '진단이 완료되었습니다.', rej.length > 0);
         location.hash = '#/analysis';
       } catch (err) { box.innerHTML = ''; toast(err.message, true); }
     };
@@ -229,11 +230,12 @@
     const s = site();
     const d = await api(`/sites/${s.id}/analysis`); state.aiAvailable = d.aiAvailable;
     const a = d.audit; const r = a ? a.result : null;
-    const tabs = [['visibility', '브랜드 가시성'], ['offsite', 'Off-site 페이지'], ['channels', '채널·유입 분석'], ['onsite', 'On-site 페이지'], ['gaps', '콘텐츠 사각지대'], ['strategy', '개선 전략 보고서'], ['checks', '상세 진단 항목'], ['method', '점수 산정 근거']];
+    const tabs = [['compare', '경쟁사 비교'], ['visibility', '브랜드 가시성'], ['offsite', 'Off-site 페이지'], ['channels', '채널·유입 분석'], ['onsite', 'On-site 페이지'], ['gaps', '콘텐츠 사각지대'], ['strategy', '개선 전략 보고서'], ['proposals', '보완·운영 제안'], ['checks', '상세 진단 항목'], ['method', '등급·점수 산정 근거']];
+    const F = d.fragments || {};
     view.innerHTML = `
       <div class="card"><div class="row"><div><b style="font-size:16px">${esc(s.name)}</b> <span class="mut">${esc(s.url)}</span><div class="small mut">${a ? '최근 진단 ' + fmtDate(a.createdAt) + ' · 페이지 ' + r.summary.pagesCrawled + '개' : '아직 진단하지 않았습니다.'}</div></div>
         <button class="btn primary fixed" id="audit">${a ? '재진단' : '사이트 진단 실행'}</button><button class="btn fixed" id="share" ${a ? '' : 'disabled'}>광고주 공유 링크 생성</button><button class="btn fixed" id="pdf" ${a ? '' : 'disabled'} title="진단·분석 결과 전체를 A4 리포트로 열어 PDF로 저장합니다">PDF 출력</button></div><div id="aprog"></div>
-        ${a ? `<div class="row" style="margin-top:16px;align-items:stretch"><div class="kpi" style="flex:0 0 160px;text-align:center"><b style="font-size:40px">${r.summary.overall}</b><span>종합 점수 · 등급 ${r.summary.grade}</span></div><div class="card" style="margin:0;flex:1"><div class="rings">${ring(r.summary.scores.seo, 'SEO')}${ring(r.summary.scores.geo, 'GEO (AI 검색)')}${ring(r.summary.scores.naver, '네이버')}${ring(r.summary.scores.aeo, 'AEO')}</div></div></div>${formulaLine(r)}` : ''}</div>
+        ${a ? `<div class="row" style="margin-top:16px;align-items:stretch"><div class="kpi" style="flex:0 0 160px;text-align:center"><b style="font-size:40px">${r.summary.overall}</b><span>종합 점수 · 등급 ${r.summary.grade}</span></div><div class="card" style="margin:0;flex:1"><div class="rings">${ring(r.summary.scores.seo, 'SEO')}${ring(r.summary.scores.geo, 'GEO (AI 검색)')}${ring(r.summary.scores.naver, '네이버')}${ring(r.summary.scores.aeo, 'AEO')}</div></div></div>${formulaLine(r, F.gradeLine)}` : ''}</div>
       <div id="reports"></div>
       <div class="card"><div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${analysisTab === k ? 'active' : ''}">${l}</button>`).join('')}</div><div id="tab-body"></div></div>`;
     $('#audit').onclick = async () => { const upd = progressBox($('#aprog'), '크롤링 시작...'); try { const j = await api(`/sites/${s.id}/audit`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('진단 완료'); viewAnalysis(view); } catch (e) { $('#aprog').innerHTML = ''; toast(e.message, true); } };
@@ -252,7 +254,19 @@
     async function runJob(path, label) { const upd = progressBox($('#aprog'), label); try { const j = await api(`/sites/${s.id}/analysis/${path}`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('완료'); viewAnalysis(view); } catch (e) { $('#aprog').innerHTML = ''; toast(e.message, true); } }
     function renderTab() {
       if (!a && analysisTab !== 'visibility' && analysisTab !== 'offsite' && analysisTab !== 'channels') { body.innerHTML = '<div class="empty">먼저 사이트 진단을 실행하세요.</div>'; return; }
-      if (analysisTab === 'visibility') {
+      if (analysisTab === 'compare') {
+        const comps = s.competitorSites || [];
+        body.innerHTML = `<div class="row" style="margin-bottom:12px"><div class="mut">경쟁사 사이트를 자사와 같은 진단 엔진·같은 조건으로 진단해 공통 항목 기준으로 비교하고, 부족한 항목이 무엇이고 왜 중요한지 설명합니다.</div>${comps.length ? runBtn('compare', d.compare ? '경쟁사 다시 진단' : '경쟁사 비교 실행', 'cmp') : ''}<a class="btn fixed" href="#/settings">경쟁사 편집</a></div>
+          <div class="chips" style="margin-bottom:10px">${comps.map(c => `<a class="chip" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name || c.url)}</a>`).join('') || '<span class="mut small">등록된 경쟁사 사이트가 없습니다. 프로젝트 설정의 경쟁사 칸에 "이름 주소" 형식으로 최대 3곳을 입력하세요.</span>'}</div>
+          ${d.compare ? `<div class="small mut">비교 ${fmtDate(d.compare.createdAt)}</div>` : ''}${F.compare || ''}`;
+      } else if (analysisTab === 'proposals') {
+        body.innerHTML = `<div class="note">진단·경쟁사 비교·채널·Off-site 데이터를 바탕으로 만든 실행 제안입니다. 같은 내용이 공유 리포트와 PDF에 실립니다.</div>
+          <div class="subtabs"><a href="#p-content">① 콘텐츠 노출 실행안</a><a href="#p-press">② 기사 노출 실행안</a><a href="#p-op">③ SEO/GEO 운영 제안</a></div>
+          <h3 class="ptitle" id="p-content">보완 방안 ① 콘텐츠 노출 실행안</h3>${F.content || ''}
+          <h3 class="ptitle" id="p-press">보완 방안 ② 기사 노출 실행안</h3>${F.press || ''}
+          <h3 class="ptitle" id="p-op">검색엔진 최적화 실행 (SEO/GEO) 운영 제안</h3>${F.operation || ''}`;
+        $$('.subtabs a', body).forEach(x => x.onclick = (e) => { e.preventDefault(); const t = document.getElementById(x.getAttribute('href').slice(1)); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+      } else if (analysisTab === 'visibility') {
         const v = d.visibility && d.visibility.result;
         const vNote = (v && v.method && v.method.note) || 'Claude 모델 1종에게 웹 검색 없이 질문해 얻은 답변을 분석한 시뮬레이션입니다. 실제 ChatGPT·Perplexity·네이버 AI브리핑 답변을 수집한 값이 아니며, 다시 실행하면 결과가 달라질 수 있습니다.';
         body.innerHTML = `<div class="row" style="margin-bottom:12px"><div class="mut">등록된 프롬프트를 AI 모델에 질문해 답변 속 브랜드 언급·순위·감성을 확인합니다. ${state.aiAvailable ? '' : '<span class="st warn">Claude API 키 필요 (연동 관리)</span>'}</div>${runBtn('visibility', v ? '다시 테스트' : '가시성 테스트 실행', 'vis')}</div>
@@ -346,8 +360,8 @@
             <ul><li>${esc(m.formula.check)}</li><li>${esc(m.formula.engine)}</li><li>${esc(m.formula.overall)}</li><li>${esc(m.formula.page)}</li></ul>
             <table><thead><tr><th>영역</th><th class="right">득점 / 배점</th><th class="right">영역 점수</th><th class="right">가중치</th><th class="right">종합 기여</th></tr></thead><tbody>${b.map(x => `<tr><td>${esc(x.name)}</td><td class="right">${x.earned} / ${x.max}</td><td class="right">${x.score}</td><td class="right">${Math.round(x.weight * 100)}%</td><td class="right">${x.contribution}</td></tr>`).join('')}<tr><td colspan="4" class="right"><b>합계 (반올림)</b></td><td class="right"><b>${r.summary.overall}</b></td></tr></tbody></table>
             <div class="note warn">${esc(m.weightNote)}</div>
-            <h4 class="mh">2. 등급 기준</h4>
-            <table><thead><tr><th>등급</th><th>점수 구간</th><th></th></tr></thead><tbody>${m.grades.map(g => `<tr class="${g.grade === r.summary.grade ? 'cur' : ''}"><td><b>${g.grade}</b></td><td>${g.min} ~ ${g.max}점</td><td>${g.grade === r.summary.grade ? '현재 등급 (' + r.summary.overall + '점)' : ''}</td></tr>`).join('')}</tbody></table>
+            <h4 class="mh">2. 등급 산정 기준과 판정 근거</h4>
+            ${F.grade || ''}
             <div class="note warn">${esc(m.gradeNote)}</div>
             <h4 class="mh">3. 항목별 근거 수준</h4>
             <p class="mut">각 항목이 실제 검색·AI 노출에 영향을 준다는 근거가 얼마나 확실한지 구분했습니다. 이번 진단에 적용된 ${all.length}개 항목 기준입니다.</p>
@@ -399,7 +413,8 @@
     const siteForm = (s = {}) => `<form id="sf"><input type="hidden" name="id" value="${esc(s.id || '')}">
       <div class="grid g2"><label>광고주<select name="advertiserId">${state.advertisers.map(a => `<option value="${a.id}" ${a.id === s.advertiserId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label><label>프로젝트명<input type="text" name="name" value="${esc(s.name || '')}" placeholder="예) 위플랫폼 홈페이지"></label></div>
       <div class="grid g2"><label>내 브랜드명 *<input type="text" name="brand" value="${esc(s.brand || '')}" placeholder="AI 답변에서 찾을 브랜드명" required></label><label>대표 URL *<input type="text" name="url" value="${esc(s.url || '')}" placeholder="https://" required></label></div>
-      <div class="grid g2"><label>업종<input type="text" name="industry" value="${esc(s.industry || '')}" placeholder="예) 홈페이지 제작, 화장품"></label><label>경쟁사 (쉼표 구분)<input type="text" name="competitors" value="${esc((s.competitors || []).join(', '))}"></label></div>
+      <div class="grid g2"><label>업종<input type="text" name="industry" value="${esc(s.industry || '')}" placeholder="예) 홈페이지 제작, 화장품"></label><label>&nbsp;<span class="small mut" style="font-weight:400">경쟁사는 아래 칸에 입력하세요.</span></label></div>
+      <label>경쟁사 (한 줄에 하나, "이름 주소" 형식. 주소가 있는 최대 3곳을 같은 기준으로 진단·비교)<textarea name="competitors" style="min-height:70px" placeholder="경쟁브랜드A https://competitor-a.com&#10;경쟁브랜드B competitor-b.co.kr">${esc([...(s.competitorSites || []).map(c => `${c.name ? c.name + ' ' : ''}${c.url}`), ...(s.competitors || []).filter(n => !(s.competitorSites || []).some(c => (c.name || '') === n || c.url.includes(n)))].join('\n'))}</textarea></label>
       <label>핵심 키워드 (쉼표 또는 줄바꿈 구분) *<textarea name="keywords" placeholder="예) 홈페이지 제작, 반응형 웹, 쇼핑몰 구축" required>${esc((s.keywords || []).join(', '))}</textarea></label>
       <label>추가 추적 URL (줄바꿈 구분)<textarea name="urls" placeholder="https://example.com/product/1">${esc((s.urls || []).join('\n'))}</textarea></label>
       <h4 style="margin:14px 0 8px">SNS·채널 (유입 분석용)</h4>
@@ -418,7 +433,7 @@
     $('#add-adv').onclick = () => advForm();
     $$('[data-aedit]').forEach(b => b.onclick = () => advForm(state.advertisers.find(a => a.id === b.dataset.aedit)));
     $$('[data-adel]').forEach(b => b.onclick = async () => { if (!confirm('광고주와 소속 사이트·데이터가 모두 삭제됩니다. 계속할까요?')) return; await api('/advertisers/' + b.dataset.adel, { method: 'DELETE' }); viewSettings(view); });
-    const openSite = (s) => { if (!state.advertisers.length) { toast('먼저 광고주를 추가하세요.', true); return; } modal(`<h3>${s && s.id ? '프로젝트 수정' : '프로젝트 추가'}</h3>${siteForm(s || {})}`); $('#mc').onclick = closeModal; $('#sf').onsubmit = async (e) => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); const id = fd.id; delete fd.id; try { const r = await api(id ? '/sites/' + id : '/sites', { method: id ? 'PUT' : 'POST', body: fd }); state.siteId = r.item.id; localStorage.setItem('siteId', r.item.id); closeModal(); const rej = r.rejectedChannels || []; toast(rej.length ? `저장했습니다. 채널로 인식하지 못한 입력: ${rej.join(', ')}` : '저장되었습니다.', rej.length > 0); viewSettings(view); } catch (err) { toast(err.message, true); } }; };
+    const openSite = (s) => { if (!state.advertisers.length) { toast('먼저 광고주를 추가하세요.', true); return; } modal(`<h3>${s && s.id ? '프로젝트 수정' : '프로젝트 추가'}</h3>${siteForm(s || {})}`); $('#mc').onclick = closeModal; $('#sf').onsubmit = async (e) => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); const id = fd.id; delete fd.id; try { const r = await api(id ? '/sites/' + id : '/sites', { method: id ? 'PUT' : 'POST', body: fd }); state.siteId = r.item.id; localStorage.setItem('siteId', r.item.id); closeModal(); const rej = [...(r.rejectedChannels || []), ...(r.rejectedCompetitors || [])]; toast(rej.length ? `저장했습니다. 인식하지 못한 입력: ${rej.join(', ')}` : '저장되었습니다.', rej.length > 0); viewSettings(view); } catch (err) { toast(err.message, true); } }; };
     $('#add-site').onclick = () => openSite();
     $$('[data-sedit]').forEach(b => b.onclick = () => openSite(state.sites.find(s => s.id === b.dataset.sedit)));
     $$('[data-sdel]').forEach(b => b.onclick = async () => { if (!confirm('프로젝트와 진단·프롬프트·리포트가 모두 삭제됩니다. 계속할까요?')) return; await api('/sites/' + b.dataset.sdel, { method: 'DELETE' }); viewSettings(view); });

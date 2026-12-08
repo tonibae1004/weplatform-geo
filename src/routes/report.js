@@ -3,6 +3,10 @@ const express = require('express');
 const db = require('../db');
 const auth = require('../auth');
 const actions = require('../services/actions');
+const proposals = require('../services/proposals');
+const R = require('../render');
+const gsc = require('../gsc');
+const { gradeInfo } = require('../engines/grade');
 const router = express.Router();
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -48,8 +52,9 @@ function snapshotFor(site) {
   const run = (kind) => { const x = latest('promptRuns', p => p.siteId === site.id && p.kind === kind); return x ? x.result : null; };
   const adv = db.get('advertisers', site.advertiserId);
   return {
-    site: { url: site.url, name: site.name, brand: site.brand, keywords: site.keywords, competitors: site.competitors, advertiser: adv ? adv.name : '' },
-    audit: { createdAt: audit.createdAt, result: audit.result }, visibility: run('visibility'), offsite: run('offsite'), strategy: run('strategy'), channels: run('channels'), ga4: run('ga4')
+    site: { url: site.url, name: site.name, brand: site.brand, keywords: site.keywords, competitors: site.competitors, description: site.description || '', industry: site.industry || '', advertiser: adv ? adv.name : '' },
+    audit: { createdAt: audit.createdAt, result: audit.result }, visibility: run('visibility'), offsite: run('offsite'), strategy: run('strategy'), channels: run('channels'), ga4: run('ga4'),
+    compare: run('compare'), prompts: db.find('prompts', p => p.siteId === site.id && p.active !== false).map(p => p.text), gscConnected: gsc.connected()
   };
 }
 
@@ -83,6 +88,14 @@ ${ga ? `<h3 style="margin-top:18px">실제 유입 (GA4, 최근 ${ga.days}일)</h
 <p class="note">${esc(P.note)}</p>
 <p class="meta">즉시 ${P.counts.now}건 · 단기 ${P.counts.short}건 · 중기 ${P.counts.mid}건</p>
 <table class="plan"><thead><tr><th>시기 · 영역</th><th>과제 · 근거 · 실행 방법</th><th>담당 · 난이도</th></tr></thead><tbody>${P.items.map(it => `<tr><td class="pw"><span class="wh ${it.when}">${esc(it.whenLabel)}</span><div class="dt">${esc(it.area)}</div></td><td><div class="lbl">${esc(it.title)}</div><div class="dt"><b>근거</b> ${esc(it.evidence)}</div><ol class="steps">${it.steps.map(x => `<li>${esc(x)}</li>`).join('')}</ol>${it.list ? `<div class="bs"><b>${esc(it.listLabel)}</b><ul>${it.list.map(l => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.text)}</a> (${esc(l.meta)})</li>`).join('')}</ul></div>` : ''}${it.snippet ? `<div class="bs"><b>${esc(it.snippetLabel)}</b></div><pre class="snip">${esc(it.snippet)}</pre>` : ''}</td><td class="pw">${esc(it.owner)}<div class="dt">난이도 ${esc(it.effortLabel)}</div></td></tr>`).join('')}</tbody></table></section>` : '';
+  // 등급 근거, 경쟁사 비교, 보완 방안(콘텐츠·기사), SEO/GEO 운영 제안
+  const gi = gradeInfo(a);
+  const PR = proposals.all(s.site, { audit: a, compare: s.compare || null, offsite: off || null, channels: ch || null, visibility: vis || null, ga4: ga || null, prompts: s.prompts || [], gscConnected: !!s.gscConnected });
+  const gradeBlock = `<h2>등급 산정 기준과 판정 근거</h2><section class="card">${R.grade(gi)}</section>`;
+  const compareBlock = s.compare ? `<h2>경쟁사 비교</h2><section class="card">${R.compare(s.compare)}</section>` : '';
+  const proposalBlock = `<h2>보완 방안 ① 콘텐츠 노출 실행안</h2><section class="card">${R.content(PR.content)}</section>
+<h2>보완 방안 ② 기사 노출 실행안</h2><section class="card">${R.press(PR.press)}</section>
+<h2>검색엔진 최적화 실행 (SEO/GEO) 운영 제안</h2><section class="card">${R.operation(PR.operation)}</section>`;
   let methodBlock = '';
   if (M && B) {
     const all = Object.values(a.engines).flatMap(e => e.checks);
@@ -93,7 +106,7 @@ ${ga ? `<h3 style="margin-top:18px">실제 유입 (GA4, 최근 ${ga.days}일)</h
 <h3>1. 계산 방법</h3>${formula}
 <table><thead><tr><th>영역</th><th>득점 / 배점</th><th>영역 점수</th><th>가중치</th><th>종합 기여</th></tr></thead><tbody>${B.map(x => `<tr><td>${esc(x.name)}</td><td>${x.earned} / ${x.max}</td><td>${x.score}</td><td>${Math.round(x.weight * 100)}%</td><td>${x.contribution}</td></tr>`).join('')}<tr><td colspan="4"><b>합계 (반올림)</b></td><td><b>${sum.overall}</b></td></tr></tbody></table>
 <p class="note warn">${esc(M.weightNote)}</p>
-<h3 style="margin-top:18px">2. 등급 기준</h3><p class="meta">${M.grades.map(x => `${x.grade}: ${x.min}~${x.max}점`).join(' · ')}${g ? ` → 현재 ${sum.overall}점은 ${g.grade} 등급 구간입니다.` : ''} ${esc(M.gradeNote)}</p>
+<h3 style="margin-top:18px">2. 등급 기준</h3><p class="meta">${M.grades.map(x => `${x.grade}: ${x.min}~${x.max}점`).join(' · ')}${g ? ` → 현재 ${sum.overall}점은 ${g.grade} 등급 구간입니다.` : ''} 등급별 판정 조건, 구간을 나눈 이유, 결격 조건은 앞의 "등급 산정 기준과 판정 근거"에 정리했습니다. ${esc(M.gradeNote)}</p>
 <h3 style="margin-top:18px">3. 항목별 근거 수준</h3><table><thead><tr><th>근거 수준</th><th>의미</th><th>항목 수</th><th>배점 비중</th></tr></thead><tbody>${share.map(x => `<tr><td><span class="bz ${x.k}">${esc(x.label)}</span></td><td class="dt">${esc(x.desc)}</td><td>${x.count}</td><td>${x.pct}%</td></tr>`).join('')}</tbody></table>
 <h3 style="margin-top:18px">4. 사용한 데이터</h3><ul>${M.dataSources.map(x => `<li><b>${esc(x.name)}</b> — ${esc(x.detail)}</li>`).join('')}</ul>
 <h3 style="margin-top:18px">5. 한계와 해석 시 주의</h3><ul>${M.limitations.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
@@ -128,6 +141,8 @@ footer{text-align:center;color:var(--mut);font-size:12px;margin-top:40px}.meta{c
 .toolbar{position:sticky;top:0;z-index:10;background:#111827;color:#e5e7eb;padding:10px 16px;display:flex;gap:12px;align-items:center;justify-content:flex-end;flex-wrap:wrap;font-size:13px}
 .toolbar button{background:#4f46e5;color:#fff;border:0;border-radius:8px;padding:8px 16px;font-weight:700;font-size:14px;cursor:pointer}.toolbar button:hover{background:#4338ca}
 .toolbar .tip{opacity:.8;margin-right:auto}
+h4.mh{font-size:15px;margin:20px 0 8px}p{margin:6px 0}.steps.dt li{color:#6b7280}
+${R.CSS}
 @page{size:A4;margin:13mm 11mm}
 @media print{
 *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -150,12 +165,14 @@ footer{margin-top:18px}
 <div class="toolbar noprint"><span class="tip">인쇄 창의 "대상"에서 <b>PDF로 저장</b>을 선택하면 PDF 파일로 저장됩니다. 배경 그래픽 옵션을 켜면 색상이 그대로 나옵니다.</span><button type="button" onclick="window.print()">PDF로 저장 / 인쇄</button></div>
 <header><div class="wrap"><h1>${esc(r.title)}</h1><p>${esc(s.site.advertiser ? s.site.advertiser + ' · ' : '')}${esc(s.site.url)} · 진단일 ${esc(String(s.audit.createdAt).slice(0, 10))}</p></div></header>
 <div class="wrap">
-<section class="card overall"><div><div class="big">${sum.overall}</div><div class="meta">종합 점수 / 100</div></div><div class="grade">등급 ${esc(sum.grade)}</div>
+<section class="card overall"><div><div class="big">${sum.overall}</div><div class="meta">종합 점수 / 100</div></div><div><div class="grade">등급 ${esc(gi.grade)} · ${esc(gi.label)}</div><div class="meta">${gi.band.min}~${gi.band.max}점 구간${gi.capped ? ` · 결격 항목으로 상한 ${esc(gi.grade)} 적용` : ''}${gi.next ? ` · ${esc(gi.next.grade)}등급까지 ${gi.next.need}점` : ''}</div></div>
 <div class="rings">${ring(sum.scores.seo, 'SEO')}${ring(sum.scores.geo, 'GEO (AI 검색)')}${ring(sum.scores.naver, '네이버')}${ring(sum.scores.aeo, 'AEO')}</div></section>
 <section class="card"><h3>사이트 기본 상태</h3><div class="kpi">
 <div><b>${sum.pagesCrawled}</b><span>분석 페이지</span></div><div><b>${sum.site.https ? '적용' : '미적용'}</b><span>HTTPS</span></div><div><b>${sum.site.sitemap ? '있음' : '없음'}</b><span>사이트맵</span></div><div><b>${sum.site.llmsTxt ? '있음' : '없음'}</b><span>llms.txt</span></div>
 <div><b>${Object.values(sum.site.aiBots).filter(v => v === 'blocked').length}</b><span>차단된 AI 봇</span></div>${vis && vis.available ? `<div><b>${vis.visibilityRate}%</b><span>브랜드 언급률 (Claude 시뮬레이션)</span></div>` : ''}${offOk ? `<div><b>${off.total} / ${off.scanned}</b><span>검색 결과 표본 중 브랜드 언급</span></div>` : ''}
 </div>${formula}</section>
+${gradeBlock}
+${compareBlock}
 <h2>우선 개선 과제</h2><section class="card"><ol class="pri">${a.priorities.slice(0, 12).map(p => `<li><span class="tag">${esc(p.engine)}</span><b>${esc(p.label)}</b> — ${esc(p.detail)}<div class="fx">조치: ${esc(p.fix)}</div></li>`).join('')}</ol></section>
 ${strat && strat.markdown ? `<h2>개선 전략 보고서</h2><section class="card md">${md(strat.markdown)}</section>` : ''}
 ${vis && vis.available ? `<h2>AI 브랜드 가시성 (시뮬레이션)</h2><section class="card"><p class="note">${esc((vis.method && vis.method.note) || 'Claude 모델 1종에게 웹 검색 없이 질문해 얻은 답변을 분석한 시뮬레이션입니다. 실제 ChatGPT·Perplexity·네이버 AI브리핑 답변을 수집한 값이 아닙니다.')}</p><div class="kpi"><div><b>${vis.visibilityRate}%</b><span>브랜드 언급률</span></div><div><b>${vis.citationRate}%</b><span>도메인 언급률</span></div><div><b>${vis.avgPosition || '-'}</b><span>평균 언급 순위 (모델 평가)</span></div><div><b>${vis.total}</b><span>테스트 프롬프트</span></div></div>
@@ -169,6 +186,7 @@ ${channelBlock}
 <h2>On-site 페이지</h2><section class="card"><table><thead><tr><th>페이지</th><th>점수</th><th>단어</th><th>스키마</th><th>이슈</th></tr></thead><tbody>${a.pages.map(p => `<tr><td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title || p.url)}</a><div class="dt">${esc(p.url)}</div></td><td>${p.score}</td><td>${p.words}</td><td>${esc(p.schema.join(', ') || '-')}</td><td>${esc(p.issues.join(', ') || '-')}</td></tr>`).join('')}</tbody></table></section>
 ${methodBlock}
 <h2>상세 진단 항목</h2>${engineBlock('geo', a.engines.geo)}${engineBlock('seo', a.engines.seo)}${engineBlock('naver', a.engines.naver)}${engineBlock('aeo', a.engines.aeo)}
+${proposalBlock}
 ${planBlock}
 <footer>Weplatform AI 검색 최적화 플랫폼 · 본 리포트는 자동 진단 결과입니다${opts.shared ? ' (공유 링크 열람)' : ''} · 진단일 ${esc(String(s.audit.createdAt).slice(0, 10))}</footer>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){window.print()},500)})</script>' : ''}

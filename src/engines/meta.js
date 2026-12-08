@@ -98,7 +98,7 @@ function methodology(crawl) {
     weights: WEIGHTS,
     weightNote: '영역 가중치와 항목 배점(1~4)은 본 플랫폼이 정한 값입니다. 업계 표준이나 검색엔진이 공개한 수치가 아니며, 점수는 실제 검색 순위나 AI 인용 여부를 보장하지 않습니다.',
     grades: GRADES,
-    gradeNote: '등급 구간도 자체 기준입니다. 같은 사이트의 시점 간 비교나 사이트 간 상대 비교용으로만 쓰세요.',
+    gradeNote: '등급 구간도 자체 기준입니다. 같은 사이트의 시점 간 비교나 사이트 간 상대 비교용으로만 쓰세요. 색인 차단·HTTPS 미적용 같은 결격 항목이 있으면 점수와 관계없이 등급 상한이 적용됩니다.',
     basisLevels: BASIS,
     dataSources: [
       { name: '사이트 직접 수집', detail: `진단 시점에 대상 사이트에 직접 요청해 받은 응답만 사용합니다: robots.txt, 사이트맵, llms.txt, 홈에서 링크·사이트맵을 따라간 동일 도메인 HTML 최대 ${crawl.crawler.maxPages}개, 모바일 기기 UA로 요청한 홈 1회.` },

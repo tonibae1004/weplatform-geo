@@ -5,6 +5,7 @@ const naver = require('./naver');
 const aeo = require('./aeo');
 const { grade } = require('./util');
 const { META, BASIS, WEIGHTS, methodology } = require('./meta');
+const { gradeInfo } = require('./grade');
 
 const FACTOR = { pass: 1, warn: 0.5, fail: 0 };
 // 항목마다 득점, 근거 수준, 사용 데이터, 판정 기준을 붙인다.
@@ -112,6 +113,9 @@ function runAudit(crawl, site = {}) {
     pagesCrawled: crawl.pages.length, errors: crawl.errors.length, durationMs: crawl.durationMs,
     site: { https: crawl.https, robots: crawl.robots.exists, sitemap: crawl.sitemap.exists, sitemapInfo: crawl.sitemap, llmsTxt: crawl.llmsTxt.exists, aiBots: crawl.robots.aiBots, searchBots: crawl.robots.searchBots, mobile: crawl.mobile }
   };
+  // 결격 조건(색인 차단, HTTPS 미적용 등)이 있으면 점수 구간과 관계없이 등급 상한을 적용한다.
+  const gi = gradeInfo({ summary, engines });
+  summary.grade = gi.grade; summary.scoreGrade = gi.scoreGrade; summary.gradeCapped = gi.capped;
   return { summary, engines, pages, gaps: contentGaps(crawl, site), priorities: priorities(engines).slice(0, 25) };
 }
 
