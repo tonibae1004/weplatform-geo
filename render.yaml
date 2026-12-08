@@ -19,6 +19,7 @@ services:
         sync: false
       - key: PUBLIC_BASE_URL
         sync: false
+    # 영구 저장: Render 대시보드 Environment에 DATABASE_URL(예: Neon 무료 Postgres 연결 문자열)을 직접 추가한다 (이 파일에는 넣지 않는다).
     # 유료 플랜에서는 아래 disk와 DATA_DIR을 활성화하면 재배포 후에도 데이터가 유지됩니다 (free 플랜은 디스크 미지원).
     #   - key: DATA_DIR
     #     value: /var/data

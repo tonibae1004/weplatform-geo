@@ -23,6 +23,16 @@
 - `src/engines/aeo.js` — 질문형 제목, FAQPage/HowTo, 답변 문단 길이, 표, 브레드크럼
 - `src/engines/index.js` — 가중 종합 점수(GEO 40% · SEO 30% · 네이버 15% · AEO 15%), 페이지별 점수, 콘텐츠 사각지대, 우선 개선과제
 
+### 데이터 영구 저장 (Neon 무료 Postgres)
+
+환경변수 `DATABASE_URL`이 있으면 `src/db.js`가 Postgres 테이블 `weplatform_docs`(collection, id, data JSONB)에 문서 단위로 저장하고, 없으면 `data/db.json` 파일에 저장한다. Render 무료 플랜은 재배포 때 파일이 초기화되므로 운영에서는 `DATABASE_URL`을 쓴다.
+
+1. https://neon.com 에서 무료 가입 후 프로젝트 생성 → Connection string 복사 (`postgresql://...sslmode=require`)
+2. Render 대시보드 → weplatform-geo → Environment → `DATABASE_URL`에 붙여넣고 저장 (서비스가 재시작됨)
+3. 연동 관리 화면의 "데이터 저장소"가 "Postgres 연결됨"인지 확인
+
+DB에 연결하지 못하면 서버는 빈 데이터로 뜨지 않고 종료한다. 보관 정책: 진단 이력 사이트별 최근 10건, 분석 결과 종류별 최근 5건, 추적 실행 URL별 30건 (공유 리포트는 정리하지 않음).
+
 ### 경쟁사 비교·등급 근거·보완 방안·운영 제안 (2026-12-08 추가)
 
 - `src/services/compare.js` — 경쟁사 사이트(최대 3곳)를 자사와 같은 엔진·표본 크기·키워드로 진단하고, 모든 사이트에 공통인 항목만으로 점수를 다시 계산해 비교. 부족한 항목마다 자사·경쟁사 현황, 의미(`src/engines/impact.js`), 종합 점수 영향, 권장 조치를 제시하고 규칙 기반 종합 의견을 만든다.

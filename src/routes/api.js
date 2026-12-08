@@ -435,7 +435,7 @@ router.get('/integrations', (req, res) => {
   res.json({ ok: true, anthropic: { configured: ai.available(), source: db.setting('anthropicApiKey') ? 'settings' : (config.ANTHROPIC_API_KEY ? 'env' : 'none'), model: ai.MODEL },
     google: { configured: gsc.configured(), connected: gsc.connected(), redirectUri: baseUrl(req) + '/api/integrations/gsc/callback' },
     naver: { note: '네이버 서치어드바이저는 공개 API가 없어 사이트 등록·사이트맵 제출은 수동으로 진행합니다.', url: 'https://searchadvisor.naver.com/' },
-    publicBaseUrl: baseUrl(req) });
+    publicBaseUrl: baseUrl(req), storage: db.status() });
 });
 router.post('/integrations/anthropic', (req, res) => { db.setting('anthropicApiKey', String((req.body || {}).apiKey || '').trim()); res.json({ ok: true, configured: ai.available() }); });
 router.post('/integrations/google', (req, res) => {
