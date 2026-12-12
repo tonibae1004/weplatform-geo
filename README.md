@@ -92,3 +92,12 @@ docker run -p 3000:3000 -v geo-data:/data -e ADMIN_PW=비밀번호 weplatform-ge
 ## Google Search Console 연동
 
 Google Cloud Console → OAuth 클라이언트(웹 애플리케이션) 생성 → 승인된 리디렉션 URI에 `https://<도메인>/api/integrations/gsc/callback` 등록 → 연동 관리 화면에 Client ID/Secret 입력 → Google 계정 연결.
+
+## V2 업데이트
+
+- **메뉴 순서**: 대시보드 → 프롬프트 → 분석 → 실행 → 성과추적 → 프로젝트 설정 → 연동 관리
+- **대시보드**: 웹사이트 URL 최대 5개 입력, 경쟁사(국내/해외) 자동 도출, 흩어진 랜딩페이지를 광고 항목별로 자동 연결·분석, 랜딩 폼 GA4 이벤트 구현 예시(`form_field_valid/invalid`, `form_submit_attempt`, `generate_lead`)
+- **프롬프트**: 핵심 기술/서비스(AI PLUS, EPP, EDR, XDR, SOAR, 보안관제서비스, AI보안솔루션 등)별 프롬프트 자동 생성
+- **분석**: 국내/해외 경쟁사 비교, 채널 유입, 채널별 인용(뉴스·블로그·카페·웹사이트·체험단), AI 엔진별 인용 비교(Claude/GPT/Gemini/Perplexity/Grok), 경쟁사 키워드, 업종 수요(AI 추정)
+- **실행**: 이미지(대제목/중제목/참고 이미지), 15초 숏폼 영상(1~4스텝), 블로그 자동 생성, 랜딩 HTML
+- 타 AI 엔진 키(`OPENAI_API_KEY`, `GEMINI_API_KEY`, `PERPLEXITY_API_KEY`, `XAI_API_KEY`)가 없으면 해당 기능은 "키 필요" 상태로 표시됩니다.

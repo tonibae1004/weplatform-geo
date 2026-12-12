@@ -103,7 +103,9 @@
     const d = await api('/dashboard'); const st = d.stats; state.aiAvailable = d.aiAvailable;
     view.innerHTML = `
       <div class="hero"><h2>웹사이트 URL과 SNS 채널을 입력하면 검색·AI 노출과 채널 유입 경로를 한 번에 진단합니다</h2><p>SEO · GEO(AI 검색) · 네이버 · AEO 진단에 더해, Instagram·YouTube·TikTok·블로그 채널의 공개 데이터와 사이트 간 연결 상태를 점검합니다.</p>
-        <form id="quick"><div class="row"><input type="text" name="url" placeholder="https://example.com" required><input type="text" name="brand" placeholder="브랜드명 (선택)" style="max-width:180px"><input type="text" name="keywords" placeholder="핵심 키워드, 쉼표 구분 (선택)" style="max-width:260px"><button class="btn primary" type="submit">진단 시작</button></div>
+        <form id="quick"><div id="url-rows"></div><div class="row"><button type="button" class="btn small" id="url-add">＋ 웹사이트 URL 추가 (최대 5개)</button><span class="small mut" id="url-cnt"></span><span class="small mut">첫 번째 URL이 대표 사이트(진단 대상)이고, 나머지는 광고별 랜딩페이지로 함께 등록됩니다.</span></div>
+          <div class="row" style="margin-top:8px"><input type="text" name="brand" placeholder="브랜드명 (선택)" style="max-width:180px"><input type="text" name="keywords" placeholder="핵심 키워드, 쉼표 구분 (선택)" style="max-width:240px"><input type="text" name="industry" placeholder="업종 (경쟁사 도출용, 선택)" style="max-width:200px"><button class="btn primary" type="submit">진단 시작</button></div>
+          <div class="small mut" style="margin:10px 0 4px">주요 기술/서비스 — 광고 항목·프롬프트·경쟁사 도출에 사용 (여러 개 선택)</div><div class="chips" id="tech-chips"></div>
           <div class="ch-toggle"><a href="#" id="ch-toggle">＋ SNS 채널·경쟁사 입력 (Instagram, YouTube, TikTok, 네이버 블로그, 경쟁사 사이트)</a></div>
           <div id="ch-fields" class="ch-fields" hidden>
             <label>Instagram<input type="text" name="instagram" placeholder="@계정 또는 프로필 URL"></label>
@@ -111,7 +113,7 @@
             <label>TikTok<input type="text" name="tiktok" placeholder="@계정 또는 프로필 URL"></label>
             <label>네이버 블로그<input type="text" name="naverblog" placeholder="블로그 ID 또는 URL"></label>
             <label class="wide">기타 채널 URL (Facebook, X, 카카오톡 채널, 스마트스토어 등, 쉼표로 구분)<input type="text" name="otherChannels" placeholder="https://pf.kakao.com/_abc, https://www.facebook.com/brand"></label>
-            <label class="wide">경쟁사 사이트 (최대 3곳, 쉼표로 구분. "이름 주소" 형식 권장)<input type="text" name="competitors" placeholder="경쟁브랜드A https://competitor-a.com, 경쟁브랜드B competitor-b.co.kr"></label>
+            <label class="wide">경쟁사 사이트 (최대 6곳 — 국내/해외 자동 구분, 쉼표로 구분. "이름 주소" 형식 권장)<input type="text" name="competitors" placeholder="경쟁브랜드A https://competitor-a.com, 경쟁브랜드B competitor-b.co.kr"></label>
             <div class="wide small">채널을 입력하면 채널 공개 데이터 수집과 유입 경로 점검을, 경쟁사를 입력하면 같은 기준의 경쟁사 진단·비교를 함께 실행합니다(경쟁사 1곳당 약 5~20초 추가). Instagram·TikTok·Facebook·X는 플랫폼 정책상 팔로워 수 등을 자동 수집할 수 없어 링크 연결 여부만 점검합니다.</div>
           </div></form><div id="quick-progress"></div></div>
       <div class="grid g4">
@@ -126,13 +128,20 @@
       </div>
       <div class="card"><h3>최근 진단 사이트 <span class="sp"><a class="btn small" href="#/settings">사이트 관리</a></span></h3>
         ${d.sites.length ? `<table><thead><tr><th>사이트</th><th>광고주</th><th>종합</th><th>SEO</th><th>GEO</th><th>네이버</th><th>AEO</th><th>최근 진단</th><th></th></tr></thead><tbody>${d.sites.map(s => `<tr><td><b>${esc(s.name)}</b>${(s.channels || []).length ? ` <span class="chip">채널 ${s.channels.length}</span>` : ''}<div class="small mut">${esc(s.url)}</div></td><td>${esc(s.advertiserName)}</td>${s.lastAudit ? `<td>${scorePill(s.lastAudit.summary.overall)}</td><td>${s.lastAudit.summary.scores.seo}</td><td>${s.lastAudit.summary.scores.geo}</td><td>${s.lastAudit.summary.scores.naver}</td><td>${s.lastAudit.summary.scores.aeo}</td><td class="nowrap small">${fmtDate(s.lastAudit.createdAt)}</td>` : '<td colspan="6" class="mut">진단 전</td>'}<td class="nowrap"><button class="btn small" data-audit="${s.id}">재진단</button> <a class="btn small" href="#/analysis" data-open="${s.id}">분석</a></td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 진단한 사이트가 없습니다. 위에 URL을 입력해 시작하세요.</div>'}
-      </div>`;
+      </div><div id="v2-dash"></div>`;
+    const quickTechs = []; let quickUrls = [''];
+    const drawUrlRows = () => { $('#url-rows').innerHTML = quickUrls.map((u, i) => `<div class="row" style="margin-bottom:6px"><span class="small mut" style="width:18px">${i + 1}</span><input type="text" class="url-in" data-i="${i}" value="${esc(u)}" placeholder="${i === 0 ? '대표 사이트 https://example.com' : '랜딩페이지 https://example.com/landing-' + i}" style="flex:1">${quickUrls.length > 1 ? `<button type="button" class="btn small danger" data-urm="${i}">삭제</button>` : ''}</div>`).join(''); $('#url-cnt').textContent = quickUrls.length + '/5'; $('#url-add').disabled = quickUrls.length >= 5;
+      $$('.url-in', view).forEach(i => i.oninput = () => { quickUrls[+i.dataset.i] = i.value; }); $$('[data-urm]', view).forEach(b => b.onclick = () => { quickUrls.splice(+b.dataset.urm, 1); drawUrlRows(); }); };
+    $('#url-add').onclick = () => { if (quickUrls.length < 5) { quickUrls.push(''); drawUrlRows(); } }; drawUrlRows();
+    if (window.WP && WP.v2) WP.v2.techChips($('#tech-chips'), quickTechs);
     $('#ch-toggle').onclick = (e) => { e.preventDefault(); const f = $('#ch-fields'); f.hidden = !f.hidden; e.target.textContent = f.hidden ? '＋ SNS 채널·경쟁사 입력 (Instagram, YouTube, TikTok, 네이버 블로그, 경쟁사 사이트)' : '－ SNS 채널·경쟁사 입력 닫기'; };
     $('#quick').onsubmit = async (e) => {
       e.preventDefault(); const fd = new FormData(e.target);
       const box = $('#quick-progress'); const upd = progressBox(box, '진단을 준비 중...');
       try {
         const body = Object.fromEntries(fd);
+        body.urls = $$('.url-in', view).map(i => i.value.trim()).filter(Boolean); body.url = body.urls[0] || ''; body.techs = quickTechs;
+        if (!body.url) throw new Error('웹사이트 URL을 1개 이상 입력하세요.');
         const r = await api('/quick-audit', { method: 'POST', body });
         state.siteId = r.siteId; localStorage.setItem('siteId', r.siteId);
         await waitJob(r.jobId, upd);
@@ -147,6 +156,7 @@
       try { const r = await api(`/sites/${b.dataset.audit}/audit`, { method: 'POST' }); await waitJob(r.jobId); toast('재진단 완료'); viewDashboard(view); } catch (err) { b.disabled = false; b.textContent = '재진단'; modal(`<h3>진단 실패</h3><p>${esc(err.message)}</p><div class="row"><button class="btn" id="mc">닫기</button></div>`); $('#mc').onclick = closeModal; }
     });
     $$('[data-open]', view).forEach(a => a.onclick = () => { state.siteId = a.dataset.open; localStorage.setItem('siteId', a.dataset.open); });
+    if (window.WP && WP.v2) WP.v2.dashboard($('#v2-dash'));
   }
 
   // ---------- 2. 프롬프트 ----------
@@ -157,10 +167,12 @@
     const { items } = await api('/prompts?siteId=' + s.id);
     const cats = ['추천', '정보', '비교', '브랜드', '구매', '기타'];
     view.innerHTML = `
+      <div id="v2-prompts"></div>
       <div class="card"><h3>프롬프트 관리 <span class="mut small" style="font-weight:400">AI 검색(ChatGPT·Perplexity·네이버 AI브리핑)에서 ${esc(s.brand || s.name)}이(가) 추천·인용되어야 하는 질문 목록입니다. 분석 &gt; 브랜드 가시성과 성과추적에서 사용됩니다.</span></h3>
         <form id="pf" class="row"><input type="text" name="text" placeholder="예) 중소기업 홈페이지 제작 업체 추천해줘" required><select name="category" style="max-width:130px">${cats.map(c => `<option>${c}</option>`).join('')}</select><button class="btn primary" type="submit">추가</button><button class="btn" type="button" id="gen">${state.aiAvailable ? 'AI로 프롬프트 생성' : '템플릿으로 생성'}</button></form><div id="gen-box"></div></div>
       <div class="card"><h3>등록된 프롬프트 (${items.length}) <span class="sp"><button class="btn small" id="vis">브랜드 가시성 테스트 →</button></span></h3>
         ${items.length ? `<table><thead><tr><th style="width:40px">사용</th><th>프롬프트</th><th>카테고리</th><th>등록일</th><th></th></tr></thead><tbody>${items.map(p => `<tr><td><input type="checkbox" data-toggle="${p.id}" ${p.active !== false ? 'checked' : ''}></td><td>${esc(p.text)}</td><td><span class="chip">${esc(p.category || '-')}</span></td><td class="small mut nowrap">${fmtDate(p.createdAt)}</td><td class="nowrap"><button class="btn small" data-edit="${p.id}">수정</button> <button class="btn small danger" data-del="${p.id}">삭제</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">프롬프트가 없습니다. 직접 추가하거나 생성 버튼을 누르세요.</div>'}</div>`;
+    if (window.WP && WP.v2) WP.v2.prompts($('#v2-prompts'), s, () => viewPrompts(view));
     $('#pf').onsubmit = async (e) => { e.preventDefault(); const fd = new FormData(e.target); try { await api('/prompts', { method: 'POST', body: { siteId: s.id, text: fd.get('text'), category: fd.get('category') } }); viewPrompts(view); } catch (err) { toast(err.message, true); } };
     $('#vis').onclick = () => { location.hash = '#/analysis'; };
     $('#gen').onclick = async () => {
@@ -182,8 +194,15 @@
   }
 
   // ---------- 3. 실행 (이미지 → HTML) ----------
+  let runTab = 'img';
   async function viewRun(view) {
     sitePicker(() => viewRun(view));
+    view.innerHTML = `<div class="tabs">${[['img', '이미지 생성'], ['vid', '영상 생성 (15초 숏폼)'], ['blog', '블로그 생성'], ['html', '상품 이미지 → HTML']].map(([k, l]) => `<button data-rt="${k}" class="${runTab === k ? 'active' : ''}">${l}</button>`).join('')}</div><div id="run-body"></div>`;
+    $$('[data-rt]', view).forEach(b => b.onclick = () => { runTab = b.dataset.rt; viewRun(view); });
+    const box = $('#run-body');
+    if (runTab === 'html') await viewRunHtml(box); else if (window.WP && WP.v2) WP.v2.content(runTab, box, site());
+  }
+  async function viewRunHtml(view) {
     const s = site();
     const { items } = await api('/extractions' + (s ? '?siteId=' + s.id : ''));
     view.innerHTML = `
@@ -221,18 +240,18 @@
       catch (err) { $('#xprog').innerHTML = ''; toast(err.message, true); } finally { $('#xbtn').disabled = false; }
     };
     $$('[data-show]', view).forEach(b => b.onclick = () => showResult(items.find(x => x.id === b.dataset.show)));
-    $$('[data-xdel]', view).forEach(b => b.onclick = async () => { if (!confirm('삭제할까요?')) return; await api('/extractions/' + b.dataset.xdel, { method: 'DELETE' }); viewRun(view); });
+    $$('[data-xdel]', view).forEach(b => b.onclick = async () => { if (!confirm('삭제할까요?')) return; await api('/extractions/' + b.dataset.xdel, { method: 'DELETE' }); viewRunHtml(view); });
   }
 
   // ---------- 4. 분석 ----------
-  let analysisTab = 'visibility';
+  let analysisTab = 'compare'; const V2TABS = ['citations', 'engines', 'ckw', 'demand'];
   async function viewAnalysis(view) {
     sitePicker(() => viewAnalysis(view));
     if (needSite(view)) return;
     const s = site();
     const d = await api(`/sites/${s.id}/analysis`); state.aiAvailable = d.aiAvailable;
     const a = d.audit; const r = a ? a.result : null;
-    const tabs = [['compare', '경쟁사 비교'], ['visibility', '브랜드 가시성'], ['offsite', 'Off-site 페이지'], ['channels', '채널·유입 분석'], ['onsite', 'On-site 페이지'], ['gaps', '콘텐츠 사각지대'], ['strategy', '개선 전략 보고서'], ['proposals', '보완·운영 제안'], ['checks', '상세 진단 항목'], ['method', '등급·점수 산정 근거']];
+    const tabs = [['compare', '경쟁사 비교 (국내/해외)'], ['channels', '채널·유입 분석'], ['citations', '인용 채널'], ['engines', 'AI 엔진 비교'], ['ckw', '경쟁사 키워드'], ['demand', '업종별 수요'], ['visibility', '브랜드 가시성'], ['offsite', 'Off-site 페이지'], ['onsite', 'On-site 페이지'], ['gaps', '콘텐츠 사각지대'], ['strategy', '개선 전략 보고서'], ['proposals', '보완·운영 제안'], ['checks', '상세 진단 항목'], ['method', '등급·점수 산정 근거']];
     const F = d.fragments || {};
     view.innerHTML = `
       <div class="card"><div class="row"><div><b style="font-size:16px">${esc(s.name)}</b> <span class="mut">${esc(s.url)}</span><div class="small mut">${a ? '최근 진단 ' + fmtDate(a.createdAt) + ' · 페이지 ' + r.summary.pagesCrawled + '개' : '아직 진단하지 않았습니다.'}</div></div>
@@ -255,12 +274,14 @@
     const runBtn = (path, label, key) => `<button class="btn primary" data-run="${path}" data-key="${key}">${label}</button>`;
     async function runJob(path, label) { const upd = progressBox($('#aprog'), label); try { const j = await api(`/sites/${s.id}/analysis/${path}`, { method: 'POST' }); await waitJob(j.jobId, upd); toast('완료'); viewAnalysis(view); } catch (e) { showFail($('#aprog'), '분석 실패', e.message); } }
     function renderTab() {
-      if (!a && analysisTab !== 'visibility' && analysisTab !== 'offsite' && analysisTab !== 'channels') { body.innerHTML = '<div class="empty">먼저 사이트 진단을 실행하세요.</div>'; return; }
-      if (analysisTab === 'compare') {
+      if (!a && analysisTab !== 'visibility' && analysisTab !== 'offsite' && analysisTab !== 'channels' && !V2TABS.includes(analysisTab)) { body.innerHTML = '<div class="empty">먼저 사이트 진단을 실행하세요.</div>'; return; }
+      if (V2TABS.includes(analysisTab)) { if (window.WP && WP.v2) WP.v2.analysisTab(analysisTab, body, s, () => viewAnalysis(view)); }
+      else if (analysisTab === 'compare') {
         const comps = s.competitorSites || [];
         body.innerHTML = `<div class="row" style="margin-bottom:12px"><div class="mut">경쟁사 사이트를 자사와 같은 진단 엔진·같은 조건으로 진단해 공통 항목 기준으로 비교하고, 부족한 항목이 무엇이고 왜 중요한지 설명합니다.</div>${comps.length ? runBtn('compare', d.compare ? '경쟁사 다시 진단' : '경쟁사 비교 실행', 'cmp') : ''}<a class="btn fixed" href="#/settings">경쟁사 편집</a></div>
-          <div class="chips" style="margin-bottom:10px">${comps.map(c => `<a class="chip" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name || c.url)}</a>`).join('') || '<span class="mut small">등록된 경쟁사 사이트가 없습니다. 프로젝트 설정의 경쟁사 칸에 "이름 주소" 형식으로 최대 3곳을 입력하세요.</span>'}</div>
-          ${d.compare ? `<div class="small mut">비교 ${fmtDate(d.compare.createdAt)}</div>` : ''}${F.compare || ''}`;
+          <div class="chips" style="margin-bottom:10px">${comps.map(c => `<a class="chip" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name || c.url)}</a>`).join('') || '<span class="mut small">등록된 경쟁사 사이트가 없습니다. 대시보드의 "잠재 경쟁사 도출"에서 등록하거나 프로젝트 설정에 "이름 주소" 형식으로 최대 6곳을 입력하세요.</span>'}</div>
+          ${d.compare ? `<div class="small mut">비교 ${fmtDate(d.compare.createdAt)}</div>` : ''}<div id="v2-regions"></div>${F.compare || ''}`;
+        if (window.WP && WP.v2) WP.v2.compareRegions($('#v2-regions'), s, d);
       } else if (analysisTab === 'proposals') {
         body.innerHTML = `<div class="note">진단·경쟁사 비교·채널·Off-site 데이터를 바탕으로 만든 실행 제안입니다. 같은 내용이 공유 리포트와 PDF에 실립니다.</div>
           <div class="subtabs"><a href="#p-content">① 콘텐츠 노출 실행안</a><a href="#p-press">② 기사 노출 실행안</a><a href="#p-op">③ SEO/GEO 운영 제안</a></div>
@@ -461,7 +482,9 @@
       <div class="card"><h3>네이버 서치어드바이저</h3><p class="mut small">${esc(d.naver.note)} 진단 결과의 "네이버" 항목(소유확인 메타, Yeti 허용, 사이트맵·RSS 제출)을 따라 <a href="${d.naver.url}" target="_blank" rel="noopener">서치어드바이저</a>에서 설정하세요.</p></div>
       <div class="card"><h3>데이터 저장소 ${d.storage && d.storage.type === 'postgres' ? (d.storage.ok ? '<span class="st pass">Postgres 연결됨</span>' : '<span class="st fail">저장 오류</span>') : '<span class="st warn">서버 파일</span>'}</h3>
         <p class="mut small">${d.storage && d.storage.type === 'postgres' ? `프로젝트·진단 결과를 ${esc(d.storage.detail)}에 저장합니다. 재배포·재시작해도 데이터가 유지됩니다.${d.storage.lastSavedAt ? ' 마지막 저장 ' + fmtDate(d.storage.lastSavedAt) + '.' : ''}${d.storage.lastError ? ' 최근 오류: ' + esc(d.storage.lastError) : ''}` : '데이터를 서버 파일에 저장하고 있습니다. Render 무료 플랜에서는 재배포할 때 데이터가 초기화됩니다. Render 서비스의 Environment에 DATABASE_URL(예: Neon 무료 Postgres 연결 문자열)을 등록하면 영구 저장됩니다.'} 오래된 진단 이력은 사이트별 최근 10건, 분석 결과는 종류별 최근 5건만 보관하며 공유 링크는 정리하지 않습니다.</p></div>
+      <div id="v2-int"></div>
       <div class="card"><h3>공개 주소</h3><p class="mut small">광고주 공유 링크는 <code>${esc(d.publicBaseUrl)}/r/…</code> 형식으로 생성됩니다. 도메인을 바꾸려면 환경변수 PUBLIC_BASE_URL을 설정하세요.</p></div>`;
+    if (window.WP && WP.v2) WP.v2.integrations($('#v2-int'));
     $('#akf').onsubmit = async (e) => { e.preventDefault(); const key = e.target.apiKey.value.trim(); if (!key) return toast('키를 입력하세요.', true); await api('/integrations/anthropic', { method: 'POST', body: { apiKey: key } }); toast('저장되었습니다.'); viewIntegrations(view); };
     const akd = $('#ak-del'); if (akd) akd.onclick = async () => { await api('/integrations/anthropic', { method: 'POST', body: { apiKey: '' } }); viewIntegrations(view); };
     $('#gf').onsubmit = async (e) => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); if (!fd.clientId || !fd.clientSecret) return toast('Client ID와 Secret을 모두 입력하세요.', true); await api('/integrations/google', { method: 'POST', body: fd }); toast('저장되었습니다. Google 계정 연결을 진행하세요.'); viewIntegrations(view); };
@@ -472,6 +495,8 @@
       $('#gsc-load').onclick = async () => { const b = $('#gsc-body'); progressBox(b, '불러오는 중...'); try { const { rows } = await api(`/integrations/gsc/performance?siteUrl=${encodeURIComponent($('#gsc-site').value)}&dimension=${$('#gsc-dim').value}`); b.innerHTML = rows.length ? `<table><thead><tr><th>${$('#gsc-dim').selectedOptions[0].text}</th><th class="right">클릭</th><th class="right">노출</th><th class="right">CTR</th><th class="right">평균 순위</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.key)}</td><td class="right">${r.clicks}</td><td class="right">${r.impressions}</td><td class="right">${r.ctr}%</td><td class="right">${r.position}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">데이터가 없습니다.</div>'; } catch (e) { b.innerHTML = `<p class="err">${esc(e.message)}</p>`; } };
     }
   }
+
+  window.WP = { $, $$, esc, api, toast, modal, closeModal, waitJob, progressBox, showFail, copyText, fmtDate, scorePill, md, state, site, loadSites, sitePicker };
 
   // ---------- 라우터 ----------
   const routes = { dashboard: ['대시보드', viewDashboard], prompts: ['프롬프트', viewPrompts], run: ['실행', viewRun], analysis: ['분석', viewAnalysis], tracking: ['성과추적', viewTracking], settings: ['프로젝트 설정', viewSettings], integrations: ['연동 관리', viewIntegrations] };
