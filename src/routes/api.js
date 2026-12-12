@@ -292,7 +292,7 @@ router.post('/extract', upload.single('image'), wrap(async (req, res) => {
   const { siteId, productName, brand } = req.body || {};
   const site = siteId ? db.get('sites', siteId) : null;
   const job = jobs.start('extract', { siteId }, async (progress) => {
-    progress(ai.available() ? 'Claude Vision으로 텍스트 추출 중...' : 'OCR(tesseract) 처리 중... (최초 실행 시 언어 데이터 다운로드로 1~2분 소요)');
+    progress(ai.available() ? 'Claude Vision으로 텍스트 추출 중...' : 'OCR(tesseract) 처리 중... (한국어/영어 인식, 수십 초 소요)');
     const out = await ocr.imageToHtml(req.file.buffer, mime === 'image/jpg' ? 'image/jpeg' : mime, { productName, brand: brand || (site && site.brand) || '' });
     const row = db.insert('extractions', { siteId: siteId || '', fileName: req.file.originalname, engine: out.engine, data: out.data, html: out.html, productName: out.data.productName });
     return { id: row.id, engine: out.engine, data: out.data, html: out.html };

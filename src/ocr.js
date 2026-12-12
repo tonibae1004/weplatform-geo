@@ -23,12 +23,28 @@ ${hints.brand ? `브랜드: ${hints.brand}\n` : ''}${hints.productName ? `상품
 }
 
 // 오프라인 경로: tesseract.js (한국어+영어) → 단순 구조화
+// 언어 데이터는 npm 패키지(@tesseract.js-data/*)에 포함되어 있어 외부 CDN 접속이 필요 없다.
+const fs = require('fs'); const os = require('os'); const path = require('path');
+function langDir() {
+  const dir = path.join(os.tmpdir(), 'wp-tessdata');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const l of ['kor', 'eng']) {
+    const dst = path.join(dir, l + '.traineddata.gz');
+    if (fs.existsSync(dst)) continue;
+    const src = path.join(path.dirname(require.resolve(`@tesseract.js-data/${l}/package.json`)), '4.0.0_best_int', l + '.traineddata.gz');
+    fs.copyFileSync(src, dst);
+  }
+  return dir;
+}
 async function extractWithTesseract(buffer) {
   const { createWorker } = require('tesseract.js');
-  const worker = await createWorker(['kor', 'eng']);
+  let langPath; try { langPath = langDir(); } catch (e) { langPath = undefined; }
+  let onErr; const failed = new Promise((_, rej) => { onErr = rej; });
+  const worker = await createWorker(['kor', 'eng'], 1, { ...(langPath ? { langPath, cachePath: langPath } : {}), errorHandler: (e) => onErr(e instanceof Error ? e : new Error(String(e))) });
   try {
-    const { data } = await worker.recognize(buffer);
+    const { data } = await Promise.race([worker.recognize(buffer), failed]);
     const lines = data.text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (!lines.length) throw new Error('이미지에서 텍스트를 찾지 못했습니다. 글자가 선명한 이미지를 사용하세요.');
     const specs = []; const features = [];
     for (const l of lines) {
       const m = l.match(/^([^:：]{1,20})[:：]\s*(.+)$/);
@@ -37,7 +53,7 @@ async function extractWithTesseract(buffer) {
     }
     const price = (data.text.match(/[\d,]{3,}\s*원/) || [''])[0];
     return { productName: lines[0] || '', brand: '', summary: lines.slice(0, 3).join(' '), features: features.slice(0, 12), specs: specs.slice(0, 20), price, faq: [], rawText: data.text, engine: 'tesseract' };
-  } finally { await worker.terminate(); }
+  } finally { try { await worker.terminate(); } catch (e) { /* ignore */ } }
 }
 
 function buildHtml(d) {
@@ -70,12 +86,17 @@ ${d.brand ? `  <p class="brand">브랜드: <span itemprop="brand">${esc(d.brand)
 }
 
 async function imageToHtml(buffer, mimeType, hints = {}) {
-  let data; let engine;
-  if (ai.available()) { data = await extractWithClaude(buffer, mimeType, hints); engine = 'claude'; }
-  else { data = await extractWithTesseract(buffer); engine = 'tesseract'; }
+  let data; let engine; let note = '';
+  if (ai.available()) {
+    try { data = await extractWithClaude(buffer, mimeType, hints); engine = 'claude'; }
+    catch (e) { note = 'Claude 추출 실패(' + (e.message || e) + ') → OCR로 대체'; }
+  }
+  if (!data) { data = await extractWithTesseract(buffer); engine = 'tesseract'; }
+  if (!data || typeof data !== 'object') throw new Error('텍스트 추출 결과를 해석하지 못했습니다.');
+  for (const k of ['features', 'specs', 'faq']) if (!Array.isArray(data[k])) data[k] = [];
   if (hints.brand && !data.brand) data.brand = hints.brand;
   if (hints.productName && !data.productName) data.productName = hints.productName;
-  return { engine, data, html: buildHtml(data) };
+  return { engine, data, html: buildHtml(data), note };
 }
 
 module.exports = { imageToHtml, buildHtml };
