@@ -28,7 +28,7 @@ app.use('/api', require('./src/routes/api'));
 app.use(require('./src/routes/report'));
 
 app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'login.html')));
-app.use(express.static(path.join(__dirname, 'public'), { index: false }));
+app.use(express.static(path.join(__dirname, 'public'), { index: false, etag: true, setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
 app.get('/', (req, res) => {
   if (!auth.current(req)) return res.redirect('/login');
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
