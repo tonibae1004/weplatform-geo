@@ -211,4 +211,4 @@ async function strategyReport(site, audit, visibility, off) {
   }
 }
 
-module.exports = { brandVisibility, offsite, strategyReport, searchWeb, VISIBILITY_METHOD };
+module.exports = { brandVisibility, offsite, strategyReport, searchWeb, platformOf, VISIBILITY_METHOD };

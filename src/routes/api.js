@@ -119,7 +119,7 @@ router.post('/sites', (req, res) => {
   const cp = compare.parseCompetitors(b.competitors);
   const item = db.insert('sites', {
     advertiserId, url, name: b.name || new URL(url).hostname, brand: b.brand || '', keywords: listify(b.keywords), competitors: cp.names, competitorSites: cp.sites.slice(0, compare.MAX_COMPETITORS),
-    urls: listify(b.urls), industry: b.industry || '', description: b.description || '', gscSiteUrl: b.gscSiteUrl || '', channels: ch.channels, ga4PropertyId: String(b.ga4PropertyId || '').replace(/\D/g, '')
+    urls: listify(b.urls), techs: listify(b.techs), adItems: [], industry: b.industry || '', description: b.description || '', gscSiteUrl: b.gscSiteUrl || '', channels: ch.channels, ga4PropertyId: String(b.ga4PropertyId || '').replace(/\D/g, '')
   });
   res.json({ ok: true, item: siteView(item), rejectedChannels: ch.rejected, rejectedCompetitors: cp.rejected });
 });
@@ -135,7 +135,7 @@ router.put('/sites/:id', (req, res) => {
   const patch = {};
   if (b.url) { const u = normalizeUrl(b.url); if (!u) return res.status(400).json({ ok: false, error: '올바른 URL' }); patch.url = u; }
   ['name', 'brand', 'industry', 'description', 'advertiserId', 'gscSiteUrl'].forEach(k => { if (b[k] !== undefined) patch[k] = b[k]; });
-  ['keywords', 'urls'].forEach(k => { if (b[k] !== undefined) patch[k] = listify(b[k]); });
+  ['keywords', 'urls', 'techs'].forEach(k => { if (b[k] !== undefined) patch[k] = listify(b[k]); });
   let rejected = []; let rejectedCompetitors = [];
   if (b.competitors !== undefined) { const cp = compare.parseCompetitors(b.competitors); patch.competitors = cp.names; patch.competitorSites = cp.sites.slice(0, compare.MAX_COMPETITORS); rejectedCompetitors = cp.rejected; }
   if (hasChannelInput(b)) { const ch = channelsFrom(b); patch.channels = ch.channels; rejected = ch.rejected; }
@@ -197,24 +197,31 @@ router.post('/sites/:id/audit', (req, res) => {
 });
 // 대시보드 URL 입력 → 사이트 자동 생성 + 진단
 router.post('/quick-audit', (req, res) => {
-  const url = normalizeUrl((req.body || {}).url);
-  if (!url) return res.status(400).json({ ok: false, error: '올바른 URL을 입력하세요.' });
-  const host = new URL(url).hostname;
   const b = req.body || {};
+  // 웹사이트 URL은 최대 5개. 첫 번째는 대표 URL(진단 대상), 나머지는 랜딩페이지로 함께 등록한다.
+  const given = [b.url, ...(Array.isArray(b.urls) ? b.urls : listify(b.urls))].map(u => normalizeUrl(u)).filter(Boolean);
+  const all = [...new Set(given)].slice(0, 5);
+  const url = all[0];
+  if (!url) return res.status(400).json({ ok: false, error: '올바른 URL을 입력하세요.' });
+  const extras = all.slice(1);
+  const host = new URL(url).hostname;
   const ch = channelsFrom(b);
   const cp = compare.parseCompetitors(b.competitors);
   let site = db.find('sites', s => { try { return new URL(s.url).hostname === host; } catch (e) { return false; } })[0];
-  if (!site) site = db.insert('sites', { advertiserId: defaultAdvertiser().id, url, name: host, brand: b.brand || '', keywords: listify(b.keywords), competitors: cp.names, competitorSites: cp.sites.slice(0, compare.MAX_COMPETITORS), urls: [], channels: ch.channels });
+  if (!site) site = db.insert('sites', { advertiserId: defaultAdvertiser().id, url, name: host, brand: b.brand || '', keywords: listify(b.keywords), techs: listify(b.techs), adItems: [], industry: b.industry || '', competitors: cp.names, competitorSites: cp.sites.slice(0, compare.MAX_COMPETITORS), urls: extras, channels: ch.channels });
   else {
     // 이미 등록된 사이트면 새로 입력한 값만 반영한다 (빈 칸은 기존 값을 지우지 않는다).
     const patch = {};
     if (String(b.brand || '').trim()) patch.brand = String(b.brand).trim();
+    if (String(b.industry || '').trim()) patch.industry = String(b.industry).trim();
     if (listify(b.keywords).length) patch.keywords = [...new Set([...(site.keywords || []), ...listify(b.keywords)])];
+    if (listify(b.techs).length) patch.techs = [...new Set([...(site.techs || []), ...listify(b.techs)])];
+    if (extras.length) patch.urls = [...new Set([...(site.urls || []), ...extras])].filter(u => u !== site.url).slice(0, 4);
     if (ch.channels.length) patch.channels = mergeChannels(site.channels, ch.channels);
     if (cp.sites.length || cp.names.length) { patch.competitorSites = mergeCompetitorSites(site.competitorSites, cp.sites); patch.competitors = [...new Set([...(site.competitors || []), ...cp.names])]; }
     if (Object.keys(patch).length) site = db.update('sites', site.id, patch);
   }
-  const job = startAudit(site); res.json({ ok: true, jobId: job.id, siteId: site.id, channels: (site.channels || []).length, competitors: (site.competitorSites || []).length, rejectedChannels: ch.rejected, rejectedCompetitors: cp.rejected });
+  const job = startAudit(site); res.json({ ok: true, jobId: job.id, siteId: site.id, channels: (site.channels || []).length, competitors: (site.competitorSites || []).length, landingUrls: 1 + (site.urls || []).length, rejectedChannels: ch.rejected, rejectedCompetitors: cp.rejected });
 });
 router.get('/sites/:id/audits', (req, res) => {
   const list = db.find('audits', a => a.siteId === req.params.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -470,6 +477,8 @@ router.get('/dashboard', (req, res) => {
     sites: sites.sort((a, b) => (b.lastAudit ? b.lastAudit.createdAt : '').localeCompare(a.lastAudit ? a.lastAudit.createdAt : '')).slice(0, 10),
     trend, topIssues: Object.values(issueCount).sort((a, b) => b.count - a.count).slice(0, 8), aiAvailable: ai.available(), runningJobs: jobs.running().map(j => ({ id: j.id, type: j.type, progress: j.progress })) });
 });
+
+router.use(require('./v2'));
 
 router.use((err, req, res, next) => { console.error(err); res.status(500).json({ ok: false, error: err.message || 'server error' }); });
 module.exports = router;

@@ -10,9 +10,16 @@ const config = require('../config');
 const FACTOR = { pass: 1, warn: 0.5, fail: 0 };
 const ST = { pass: '양호', warn: '주의', fail: '개선' };
 const ENGINE_NAME = { seo: 'SEO', geo: 'GEO (AI 검색)', naver: '네이버', aeo: 'AEO' };
-const MAX_COMPETITORS = 3;
+const MAX_COMPETITORS = 6; // 국내 3 + 해외 3 정도를 가정한 상한 (경쟁사 1곳당 약 5~20초 소요)
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const r1 = (n) => Math.round(n * 10) / 10;
+// 국내/해외 구분: .kr 도메인, 한글 이름, 대표 국내 포털/커머스 도메인이면 국내, 그 외는 해외. 추정이므로 화면에서 수정할 수 있다.
+const KR_HOST = /(^|\.)(naver|kakao|daum|coupang|11st|gmarket|auction|ssg|musinsa|oliveyoung|tistory)\./i;
+function regionOf(url, name) {
+  const h = hostOf(url);
+  if (/\.kr$/i.test(h) || KR_HOST.test(h) || /[가-힣]/.test(String(name || ''))) return 'kr';
+  return 'global';
+}
 const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 
 // "경쟁브랜드 https://comp.com", "comp.com", "경쟁브랜드" 등을 이름·URL로 나눈다. SNS 주소는 경쟁 사이트로 보지 않는다.
@@ -28,7 +35,7 @@ function parseCompetitors(input) {
     if (!url || platforms.detect(url)) { rejected.push(line); continue; }
     const name = tokens.filter(t => t !== urlTok).join(' ').trim();
     if (sites.some(s => hostOf(s.url) === hostOf(url))) continue;
-    sites.push({ name, url });
+    sites.push({ name, url, region: regionOf(url, name) });
     names.push(name || hostOf(url));
   }
   return { names: [...new Set(names)], sites, rejected };
@@ -120,8 +127,8 @@ function band(diff) {
 // own: { name, url, result(전체 audit result), social } / comps: [{ name, url, ok, result(compact), social, error }]
 function buildComparison(site, own, comps) {
   const okComps = comps.filter(c => c.ok);
-  const sites = [{ key: 'own', name: own.name, url: own.url, a: own.result, social: own.social, own: true }, ...okComps.map((c, i) => ({ key: 'c' + i, name: c.name || hostOf(c.url), url: c.url, a: c.result, social: c.social, own: false }))];
-  if (!okComps.length) return { ok: false, competitors: comps.map(c => ({ name: c.name || hostOf(c.url), url: c.url, ok: c.ok, error: c.error })), note: '비교할 수 있는 경쟁사 진단 결과가 없습니다.' };
+  const sites = [{ key: 'own', name: own.name, url: own.url, a: own.result, social: own.social, own: true }, ...okComps.map((c, i) => ({ key: 'c' + i, name: c.name || hostOf(c.url), url: c.url, region: c.region || regionOf(c.url, c.name), a: c.result, social: c.social, own: false }))];
+  if (!okComps.length) return { ok: false, competitors: comps.map(c => ({ name: c.name || hostOf(c.url), url: c.url, region: c.region || regionOf(c.url, c.name), ok: c.ok, error: c.error })), note: '비교할 수 있는 경쟁사 진단 결과가 없습니다.' };
 
   // 1) 공통 비교 항목: 모든 사이트에 같은 조건으로 존재하는 항목만 쓴다.
   //    schema-invalid는 오류가 있을 때만 생기는 항목이라, 없는 사이트는 "양호"로 본다.
@@ -142,7 +149,7 @@ function buildComparison(site, own, comps) {
     }
     return { engines: es, overall: Math.round(Object.entries(WEIGHTS).reduce((a, [k, w]) => a + es[k] * w, 0)) };
   };
-  const scores = sites.map((s, i) => ({ key: s.key, name: s.name, url: s.url, own: s.own, ...scoreOf(i), headline: s.a.summary.overall, grade: s.a.summary.grade }));
+  const scores = sites.map((s, i) => ({ key: s.key, name: s.name, url: s.url, own: s.own, region: s.own ? 'own' : s.region, ...scoreOf(i), headline: s.a.summary.overall, grade: s.a.summary.grade }));
   const ranked = [...scores].sort((a, b) => b.overall - a.overall);
   const ownScore = scores[0]; const compScores = scores.slice(1);
   const compAvg = { overall: r1(avg(compScores.map(s => s.overall))), engines: Object.fromEntries(Object.keys(WEIGHTS).map(ek => [ek, r1(avg(compScores.map(s => s.engines[ek])))])) };
@@ -219,7 +226,7 @@ function buildComparison(site, own, comps) {
     sites: scores, ranked: ranked.map(s => ({ name: s.name, overall: s.overall, own: s.own })), rank, compAvg, diff,
     engines: eng, catGaps, deficits: deficits.slice(0, 12), strengths: strengths.slice(0, 8), commonGaps: commonGaps.slice(0, 8),
     metrics, keywords, opinion,
-    competitors: comps.map(c => ({ name: c.name || hostOf(c.url), url: c.url, ok: c.ok, error: c.error || '', social: (c.social || []).map(s => ({ label: s.label, url: s.url })) })),
+    competitors: comps.map(c => ({ name: c.name || hostOf(c.url), url: c.url, region: c.region || regionOf(c.url, c.name), ok: c.ok, error: c.error || '', social: (c.social || []).map(s => ({ label: s.label, url: s.url })) })),
     method: {
       note: `경쟁사 사이트를 자사와 같은 진단 엔진, 같은 표본 크기(최대 ${config.CRAWL_MAX_PAGES}개 페이지), 같은 키워드로 진단했습니다. 점수는 모든 사이트에 공통으로 적용되는 ${keys.length}개 항목만으로 다시 계산한 값이라 자사 단독 진단 점수와 다를 수 있습니다.`,
       limits: [
@@ -240,13 +247,13 @@ async function runComparison(site, ownResult, ownSocial, progress) {
     try {
       const crawl = await crawlSite(c.url, { maxPages: config.CRAWL_MAX_PAGES });
       const result = runAudit(crawl, { brand: c.name || '', keywords: site.keywords || [] });
-      comps.push({ name: c.name, url: c.url, ok: true, result: compact(result), social: crawl.social.links.map(l => ({ label: l.label, url: l.url, handle: l.handle })) });
+      comps.push({ name: c.name, url: c.url, region: c.region || regionOf(c.url, c.name), ok: true, result: compact(result), social: crawl.social.links.map(l => ({ label: l.label, url: l.url, handle: l.handle })) });
     } catch (e) {
-      comps.push({ name: c.name, url: c.url, ok: false, error: e.message });
+      comps.push({ name: c.name, url: c.url, region: c.region || regionOf(c.url, c.name), ok: false, error: e.message });
     }
   }
   const own = { name: site.brand || site.name || hostOf(site.url), url: site.url, result: ownResult, social: ownSocial || [] };
   return buildComparison(site, own, comps);
 }
 
-module.exports = { parseCompetitors, runComparison, buildComparison, compact, MAX_COMPETITORS };
+module.exports = { regionOf, parseCompetitors, runComparison, buildComparison, compact, MAX_COMPETITORS };
